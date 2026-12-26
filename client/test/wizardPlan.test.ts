@@ -30,7 +30,6 @@ const minecraft: GameDriverSummary = {
   capabilities: { players: true, mods: true, configEditor: true, bridge: true },
   configFiles: [{ path: 'server.properties', format: 'properties' }],
   configSync: { file: 'server.properties', format: 'properties', map: { port: 'server-port', motd: 'motd', maxPlayers: 'max-players' } },
-  source: 'builtin',
   hasLogo: false
 };
 
@@ -64,6 +63,7 @@ describe('buildCreationPlan', () => {
         install: {
           variant: 'neoforge',
           version: '',
+          build: '',
           useOwnFile: true,
           file,
           fileInfo: { variant: 'neoforge', gameVersion: '1.21.1', variantVersion: '21.1.172', kind: 'installer' }
