@@ -41,6 +41,14 @@ if (fileToValidate) {
 const instanceId = option('instance', 'dev');
 const port = Number(option('port', '4000'));
 const seconds = Number(option('seconds', '15'));
+if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  console.error('Invalid --port value (must be an integer between 0 and 65535).');
+  process.exit(1);
+}
+if (!Number.isFinite(seconds) || seconds <= 0) {
+  console.error('Invalid --seconds value (must be a positive number).');
+  process.exit(1);
+}
 const dir = option('dir');
 const actionSpec = option('action');
 
