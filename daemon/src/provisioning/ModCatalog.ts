@@ -10,6 +10,7 @@ import { downloadFile } from './download';
 const USER_AGENT = 'hosty/0.1 (https://github.com/Morphy137/Hosty)';
 const SEARCH_PAGE_SIZE = 20;
 const MAX_ICON_BYTES = 2 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 15_000;
 const FACETS_TTL_MS = 60 * 60 * 1000;
 
 export const MOD_SORTS = ['relevance', 'downloads', 'follows', 'newest', 'updated'] as const;
@@ -105,7 +106,10 @@ interface ModrinthVersion {
 const getJson = async <T>(url: string): Promise<T> => {
   let response: Response;
   try {
-    response = await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } });
+    response = await fetch(url, {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    });
   } catch (error) {
     throw new DaemonError('UPSTREAM_ERROR', `Could not reach the mod catalog: ${(error as Error).message}`);
   }
@@ -158,6 +162,13 @@ const toVersionInfo = (version: ModrinthVersion): ModVersionInfo => {
 
 const facetsCache = new Map<string, { at: number; value: ModFacets }>();
 
+const facetsCacheKey = (source: ModSourceSummary): string =>
+  JSON.stringify({
+    baseUrl: source.baseUrl,
+    projectTypes: [...(source.projectTypes ?? [])].sort(),
+    loaderCategories: Object.keys(source.loaderCategories ?? {}).sort()
+  });
+
 /** API dialects this module speaks. A pack declaring any other `type` gets no catalog instead of wrong requests. */
 export const MOD_SOURCE_DIALECTS: ReadonlyArray<ModSourceSummary['type']> = ['modrinth'];
 
@@ -168,7 +179,8 @@ export class ModCatalog {
 
   /** Sort options, categories, environments, game versions and loaders the catalog can filter by. */
   public static async getFacets(source: ModSourceSummary): Promise<ModFacets> {
-    const cached = facetsCache.get(source.baseUrl);
+    const cacheKey = facetsCacheKey(source);
+    const cached = facetsCache.get(cacheKey);
     if (cached && Date.now() - cached.at < FACETS_TTL_MS) return cached.value;
 
     const types = source.projectTypes ?? [];
@@ -191,7 +203,7 @@ export class ModCatalog {
       gameVersions: gameVersions.filter((entry) => entry.version_type === 'release').map((entry) => entry.version),
       loaders: Object.keys(source.loaderCategories ?? {})
     };
-    facetsCache.set(source.baseUrl, { at: Date.now(), value });
+    facetsCache.set(cacheKey, { at: Date.now(), value });
     return value;
   }
 
@@ -205,7 +217,10 @@ export class ModCatalog {
     }
     let response: Response;
     try {
-      response = await fetch(url, { headers: { 'User-Agent': USER_AGENT } });
+      response = await fetch(url, {
+        headers: { 'User-Agent': USER_AGENT },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
     } catch (error) {
       throw new DaemonError('UPSTREAM_ERROR', `Could not reach the catalog image: ${(error as Error).message}`);
     }
@@ -213,9 +228,36 @@ export class ModCatalog {
     if (!response.ok || !type.startsWith('image/')) {
       throw new DaemonError('UPSTREAM_ERROR', 'The catalog did not return an image.');
     }
-    const data = Buffer.from(await response.arrayBuffer());
-    if (data.length > MAX_ICON_BYTES) {
+    const declaredLength = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_ICON_BYTES) {
       throw new DaemonError('UPSTREAM_ERROR', 'The catalog image is too large.');
+    }
+    let data: Buffer;
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > MAX_ICON_BYTES) {
+            await reader.cancel();
+            throw new DaemonError('UPSTREAM_ERROR', 'The catalog image is too large.');
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      data = Buffer.concat(chunks, total);
+    } else {
+      data = Buffer.from(await response.arrayBuffer());
+      if (data.length > MAX_ICON_BYTES) {
+        throw new DaemonError('UPSTREAM_ERROR', 'The catalog image is too large.');
+      }
     }
     return { type, data };
   }
@@ -241,11 +283,12 @@ export class ModCatalog {
     if (options.environment === 'server') facets.push(['server_side:required', 'server_side:optional']);
     if (options.environment === 'client') facets.push(['client_side:required', 'client_side:optional']);
 
+    const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
     const sort: ModSort = options.sort && MOD_SORTS.includes(options.sort) ? options.sort : query ? 'relevance' : 'downloads';
     const params = new URLSearchParams({
       query,
       limit: String(SEARCH_PAGE_SIZE),
-      offset: String(Math.max(0, offset)),
+      offset: String(safeOffset),
       index: sort
     });
     if (facets.length > 0) params.set('facets', JSON.stringify(facets));
@@ -341,14 +384,8 @@ export class ModCatalog {
 
     const temp = path.join(os.tmpdir(), `hosty-mod-${crypto.randomUUID()}.part`);
     try {
-      await downloadFile(file.url, temp, { onLog: () => undefined, signal });
-      const expected = file.hashes?.sha1;
-      if (expected) {
-        const actual = crypto.createHash('sha1').update(fs.readFileSync(temp)).digest('hex');
-        if (actual.toLowerCase() !== expected.toLowerCase()) {
-          throw new DaemonError('UPSTREAM_ERROR', 'The downloaded file failed its integrity check.');
-        }
-      }
+      const expected = file.hashes?.sha1 ? { algorithm: 'sha1' as const, hex: file.hashes.sha1 } : undefined;
+      await downloadFile(file.url, temp, { onLog: () => undefined, signal }, expected);
       fs.copyFileSync(temp, path.join(folder, filename));
     } finally {
       fs.rmSync(temp, { force: true });

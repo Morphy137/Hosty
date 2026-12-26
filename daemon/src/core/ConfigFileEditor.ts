@@ -15,10 +15,38 @@ export interface ConfigEntry {
 const entryType = (value: ConfigScalar): ConfigEntry['type'] =>
   typeof value === 'boolean' ? 'boolean' : typeof value === 'number' ? 'number' : 'string';
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const writeTextAtomic = (file: string, content: string): void => {
+  const temp = `${file}.tmp`;
+  const fd = fs.openSync(temp, 'w');
+  try {
+    fs.writeSync(fd, content, null, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(temp, file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw error;
+    fs.copyFileSync(temp, file);
+    fs.rmSync(temp, { force: true });
+  }
+};
+
 const coerce = (raw: string): ConfigScalar => {
   const trimmed = raw.trim();
   if (/^(true|false)$/i.test(trimmed)) return trimmed.toLowerCase() === 'true';
-  if (trimmed !== '' && /^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  if (trimmed !== '' && /^-?\d+(\.\d+)?$/.test(trimmed)) {
+    const unsigned = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed;
+    // Keep strings with leading zeros (e.g. "007") intact.
+    if (unsigned.length > 1 && unsigned.startsWith('0') && !unsigned.startsWith('0.')) return raw;
+    const num = Number(trimmed);
+    if (!trimmed.includes('.') && !Number.isSafeInteger(num)) return raw;
+    if (Number.isFinite(num)) return num;
+  }
   return raw;
 };
 
@@ -82,9 +110,43 @@ function writeKeyValueFile(content: string, updates: Record<string, ConfigScalar
       remaining.delete(name);
     }
   }
-  // Unknown keys are appended at the end (top-level only) instead of being silently dropped.
+  // Insert missing keys: dotted keys go under their [section] (creating it if absent); top-level keys append.
+  const sectionInserts = new Map<string, string[]>();
   for (const [key, value] of remaining) {
-    if (!key.includes('.')) lines.push(`${key}=${String(value)}`);
+    const dot = key.indexOf('.');
+    if (dot > 0) {
+      const section = key.slice(0, dot);
+      const subKey = key.slice(dot + 1);
+      if (subKey) {
+        const list = sectionInserts.get(section) ?? [];
+        list.push(`${subKey}=${String(value)}`);
+        sectionInserts.set(section, list);
+        continue;
+      }
+    }
+    lines.push(`${key}=${String(value)}`);
+  }
+  for (const [section, newLines] of sectionInserts) {
+    let sectionEnd = -1;
+    let inTarget = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const match = SECTION.exec(lines[i]);
+      if (match) {
+        if (inTarget) {
+          sectionEnd = i;
+          break;
+        }
+        if (match[1].trim() === section) inTarget = true;
+      }
+    }
+    if (inTarget) {
+      let insertAt = sectionEnd >= 0 ? sectionEnd : lines.length;
+      while (insertAt > 0 && lines[insertAt - 1] === '') insertAt -= 1;
+      lines.splice(insertAt, 0, ...newLines);
+    } else {
+      if (lines.length > 0 && lines[lines.length - 1] !== '') lines.push('');
+      lines.push(`[${section}]`, ...newLines);
+    }
   }
   return lines.join(eol);
 }
@@ -108,18 +170,20 @@ function flatten(value: unknown, prefix = ''): ConfigEntry[] {
 /** Sets a dotted path. Editing never creates structure; `createMissing` (config sync) does. */
 function setByPath(target: Record<string, unknown>, dotted: string, value: ConfigScalar, createMissing = false): void {
   const parts = dotted.split('.');
+  if (parts.some((part) => FORBIDDEN_KEYS.has(part))) return;
   let cursor: Record<string, unknown> = target;
   for (let i = 0; i < parts.length - 1; i += 1) {
-    let next = cursor[parts[i]];
+    const segment = parts[i];
+    let next = Object.prototype.hasOwnProperty.call(cursor, segment) ? cursor[segment] : undefined;
     if (next === undefined && createMissing) {
       next = {};
-      cursor[parts[i]] = next;
+      cursor[segment] = next;
     }
     if (next === null || typeof next !== 'object' || Array.isArray(next)) return;
     cursor = next as Record<string, unknown>;
   }
   const leaf = parts[parts.length - 1];
-  if (leaf in cursor || createMissing) cursor[leaf] = value;
+  if (Object.prototype.hasOwnProperty.call(cursor, leaf) || createMissing) cursor[leaf] = value;
 }
 
 // ---- public API ----------------------------------------------------------------------------------
@@ -161,18 +225,31 @@ export function writeConfigFile(
   switch (format) {
     case 'properties':
     case 'ini':
-      fs.writeFileSync(file, writeKeyValueFile(content, updates), 'utf-8');
+      writeTextAtomic(file, writeKeyValueFile(content, updates));
       return;
     case 'json': {
-      const data = JSON.parse(content) as Record<string, unknown>;
+      let data: Record<string, unknown>;
+      try {
+        data = JSON.parse(content) as Record<string, unknown>;
+      } catch (error) {
+        throw new DaemonError('INVALID_PAYLOAD', `Invalid JSON in ${path.basename(file)}: ${(error as Error).message}`);
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new DaemonError('INVALID_PAYLOAD', `Invalid JSON object in ${path.basename(file)}.`);
+      }
       for (const [key, value] of Object.entries(updates)) setByPath(data, key, value, options.createMissing);
-      fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf-8');
+      writeTextAtomic(file, JSON.stringify(data, null, 2));
       return;
     }
     case 'toml': {
-      const data = TOML.parse(content) as unknown as Record<string, unknown>;
+      let data: Record<string, unknown>;
+      try {
+        data = TOML.parse(content) as unknown as Record<string, unknown>;
+      } catch (error) {
+        throw new DaemonError('INVALID_PAYLOAD', `Invalid TOML in ${path.basename(file)}: ${(error as Error).message}`);
+      }
       for (const [key, value] of Object.entries(updates)) setByPath(data, key, value, options.createMissing);
-      fs.writeFileSync(file, TOML.stringify(data as TOML.JsonMap), 'utf-8');
+      writeTextAtomic(file, TOML.stringify(data as TOML.JsonMap));
       return;
     }
     default:
