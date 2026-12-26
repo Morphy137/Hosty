@@ -13,15 +13,9 @@ import { SlidingText } from '../common/SlidingText';
 import { PlayerCard } from '../players/PlayerCard';
 import { PlayerListPanel } from '../players/PlayerListPanel';
 import type { RunPlayerAction } from '../players/PlayerActionDialog';
+import { Tabs, type TabItem } from '../ui/Tabs';
 
 const ONLINE_VIEW = 'online';
-
-/** Segmented control for the player views (online / declared lists), distinct from the filter chips below it. */
-const segmentClass = (active: boolean) =>
-  cn(
-    'flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
-    active ? 'bg-surface text-ink shadow-xs' : 'text-mute hover:text-ink'
-  );
 
 export interface PlayersTabProps {
   instanceId: string;
@@ -88,30 +82,29 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
     return matchesSearch && (selectedDimension === 'all' || dimensionId === selectedDimension);
   });
 
+  const tabItems: TabItem<string>[] = [
+    {
+      id: ONLINE_VIEW,
+      label: t('players.lists.online'),
+      icon: <Users className="h-3.5 w-3.5" />,
+      badge: players.length
+    },
+    ...listSpecs.map((spec) => {
+      const Icon = actionIcon(spec.icon);
+      const count = lists.data?.find((list) => list.id === spec.id)?.entries.length;
+      return {
+        id: spec.id,
+        label: resolveLocalized(spec.label, i18n.language),
+        icon: <Icon className="h-3.5 w-3.5" />,
+        badge: count
+      };
+    })
+  ];
+
   return (
     <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-4 overflow-hidden">
       {listSpecs.length > 0 && (
-        <div
-          className="scrollbar-none flex w-fit max-w-full shrink-0 items-center gap-0.5 overflow-x-auto rounded-[8px] border border-hairline bg-surface-2 p-0.5"
-          role="tablist"
-        >
-          <button type="button" role="tab" aria-selected={view === ONLINE_VIEW} onClick={() => setView(ONLINE_VIEW)} className={segmentClass(view === ONLINE_VIEW)}>
-            <Users className="h-3.5 w-3.5" />
-            {t('players.lists.online')}
-            <span className="font-mono text-[11px] opacity-75">({players.length})</span>
-          </button>
-          {listSpecs.map((spec) => {
-            const Icon = actionIcon(spec.icon);
-            const count = lists.data?.find((list) => list.id === spec.id)?.entries.length;
-            return (
-              <button key={spec.id} type="button" role="tab" aria-selected={view === spec.id} onClick={() => setView(spec.id)} className={segmentClass(view === spec.id)}>
-                <Icon className="h-3.5 w-3.5" />
-                {resolveLocalized(spec.label, i18n.language)}
-                {count !== undefined && <span className="font-mono text-[11px] opacity-75">({count})</span>}
-              </button>
-            );
-          })}
-        </div>
+        <Tabs items={tabItems} value={view} onValueChange={setView} className="shrink-0" />
       )}
 
       <div className="flex shrink-0 flex-col justify-between gap-3 sm:flex-row sm:items-center">
@@ -123,6 +116,7 @@ export const PlayersTab: React.FC<PlayersTabProps> = ({
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
               placeholder={t('players.search_placeholder')}
+              aria-label={t('players.search_placeholder')}
               className="h-9 w-full rounded-[6px] border border-hairline bg-surface pl-9 pr-3 text-[13px] text-ink placeholder-mute focus:border-ink focus:outline-none"
             />
           </div>

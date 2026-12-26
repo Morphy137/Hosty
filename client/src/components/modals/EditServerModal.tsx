@@ -1,13 +1,13 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { Dialog } from '../ui/Dialog';
 import { Input, NumberInput } from '../ui/Input';
 import { Select } from '../ui/Select';
 import { Switch } from '../ui/Switch';
 import { Tabs, type TabItem } from '../ui/Tabs';
 import {
-  X,
   Upload,
   Trash2,
   Server,
@@ -92,7 +92,16 @@ const EditServerModalContent: React.FC<EditModalContentProps> = ({
 
   const [activeTab, setActiveTab] = useState<TabKey>('general');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    []
+  );
 
   // Form Fields initialized directly from props
   const [name, setName] = useState(instance.name || instance.id);
@@ -174,9 +183,19 @@ const EditServerModalContent: React.FC<EditModalContentProps> = ({
   };
 
   const handleCopyPath = () => {
-    navigator.clipboard.writeText(instance.dir);
-    setCopiedPath(true);
-    setTimeout(() => setCopiedPath(false), 1500);
+    void navigator.clipboard
+      ?.writeText(instance.dir)
+      .then(() => {
+        setCopiedPath(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedPath(false);
+        }, 1500);
+      })
+      .catch(() => {
+        setSaveError(t('server_header.copy_failed'));
+      });
   };
 
   const handleIconSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -234,11 +253,14 @@ const EditServerModalContent: React.FC<EditModalContentProps> = ({
     .filter(Boolean)
     .join(' ');
 
+  const formId = 'edit-server-form';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
 
     setIsSaving(true);
+    setSaveError(null);
     try {
       if (pendingIconBase64) {
         await uploadInstanceIcon(instance.id, pendingIconBase64);
@@ -264,46 +286,46 @@ const EditServerModalContent: React.FC<EditModalContentProps> = ({
 
       await onRefreshInstances();
       onClose();
-    } catch {
-      // Handled via parent
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      const fallback = err instanceof Error ? err.message : t('edit_server.save_failed');
+      setSaveError(code ? t(`errors.${code}`, { defaultValue: fallback }) : fallback);
     } finally {
       setIsSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-      <div className="geist-card bg-surface border border-hairline max-w-2xl w-full p-6 shadow-2xl space-y-5 h-[min(40rem,90vh)] flex flex-col overflow-hidden">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-hairline pb-4 shrink-0">
-          <div>
-            <h2 className="text-[17px] font-semibold text-ink tracking-[-0.3px]">
-              {t('edit_server.modal_title')}
-            </h2>
-            <p className="text-[13px] text-mute mt-0.5">
-              {t('edit_server.modal_subtitle', { name: instance.name })}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isSaving}
-            className="p-1.5 rounded-[4px] hover:bg-surface-2 text-mute hover:text-ink transition cursor-pointer disabled:opacity-40"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      size="lg"
+      height="fixed"
+      dismissible={!isSaving}
+      title={t('edit_server.modal_title')}
+      description={t('edit_server.modal_subtitle', { name: instance.name })}
+      footer={
+        <>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={isSaving}>
+            {t('common.cancel')}
+          </Button>
+          <Button type="submit" form={formId} variant="primary" loading={isSaving}>
+            {t('common.save')}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex h-full min-h-0 flex-col gap-4">
         {/* Tab Navigation: same strip as the server header */}
         <Tabs
-          className="-mt-2 shrink-0 border-b border-hairline"
+          className="shrink-0 border-b border-hairline"
           value={activeTab}
           onValueChange={setActiveTab}
           items={tabItems}
         />
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto space-y-4 pr-1">
+        <form id={formId} onSubmit={handleSubmit} className="flex-1 overflow-y-auto space-y-4 pr-1">
           {activeTab === 'general' && (
             <div className="grid grid-cols-12 gap-5">
               {/* Identity */}
@@ -517,7 +539,7 @@ const EditServerModalContent: React.FC<EditModalContentProps> = ({
                     <label className="font-mono text-[11px] uppercase text-mute">
                       {t('edit_server.startup_preview_label')}
                     </label>
-                    <div className="p-3 rounded-[6px] bg-ink border border-transparent dark:border-hairline text-on-ink font-mono text-[11px] break-all leading-relaxed">
+                    <div className="p-3 rounded-[6px] bg-console border border-console-border text-console-fg font-mono text-[11px] break-all leading-relaxed">
                       {startupPreview}
                     </div>
                   </div>
@@ -667,28 +689,15 @@ const EditServerModalContent: React.FC<EditModalContentProps> = ({
             </div>
           )}
 
-          {/* Modal Footer Controls */}
-          <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-hairline">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSaving}
-              className="h-9 px-4 rounded-[4px] bg-surface hover:bg-surface-2 border border-hairline text-[13px] font-medium text-body transition cursor-pointer"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="h-9 px-5 rounded-[4px] bg-ink hover:bg-ink-hover text-on-ink disabled:opacity-40 text-[13px] font-medium flex items-center justify-center gap-1.5 transition cursor-pointer shadow-2xs"
-            >
-              {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{t('common.save')}</span>
-            </button>
-          </div>
+          {saveError && (
+            <div className="p-2.5 rounded-[4px] bg-danger-soft border border-danger/40 flex items-center gap-2 text-[12px] text-danger-fg">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{saveError}</span>
+            </div>
+          )}
         </form>
       </div>
-    </div>
+    </Dialog>
   );
 };
 

@@ -5,6 +5,7 @@ import { createBackup, deleteBackup, fetchBackups, fetchInstallerVersions, insta
 import type { BackupInfo, GameDriverSummary } from '../../types/daemon';
 import { useCachedResource } from '../../hooks/useCachedResource';
 import { Button } from '../ui/Button';
+import { Dialog } from '../ui/Dialog';
 import { Select } from '../ui/Select';
 import { Skeleton } from '../ui/Skeleton';
 import { useToast } from '../ui/toastContext';
@@ -24,6 +25,11 @@ export const BackupsTab: React.FC<BackupsTabProps> = ({ instanceId, isRunning, g
   const { t } = useTranslation();
   const { toast } = useToast();
   const [isBusy, setIsBusy] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: 'restore'; name: string }
+    | { kind: 'version'; variantId: string; versionId: string }
+    | null
+  >(null);
   // Cached per server: returning to the tab shows the last list at once and refreshes it in the background.
   const backupsResource = useCachedResource<BackupInfo[]>(
     `backups:${instanceId}`,
@@ -63,9 +69,7 @@ export const BackupsTab: React.FC<BackupsTabProps> = ({ instanceId, isRunning, g
   };
 
   const handleRestore = (name: string) => {
-    if (window.confirm(t('backups.confirm_restore'))) {
-      void run(() => restoreBackup(instanceId, name), 'backups.restored');
-    }
+    setConfirmAction({ kind: 'restore', name });
   };
 
   return (
@@ -94,7 +98,7 @@ export const BackupsTab: React.FC<BackupsTabProps> = ({ instanceId, isRunning, g
               value={activeVariant.id}
               onValueChange={setVariantId}
               disabled={isBusy || isRunning}
-              ariaLabel={t('backups.version_title')}
+              ariaLabel={t('backups.select_variant')}
               className="w-44"
               options={variants.map((variant) => ({ value: variant.id, label: variant.name }))}
             />
@@ -105,7 +109,7 @@ export const BackupsTab: React.FC<BackupsTabProps> = ({ instanceId, isRunning, g
                 value={versionId}
                 onValueChange={setPickedVersion}
                 disabled={isBusy || isRunning}
-                ariaLabel={t('backups.version_title')}
+                ariaLabel={t('backups.select_version')}
                 className="w-36"
                 options={versions.map((version) => ({ value: version, label: version }))}
               />
@@ -113,10 +117,7 @@ export const BackupsTab: React.FC<BackupsTabProps> = ({ instanceId, isRunning, g
             <Button
               variant="secondary"
               disabled={isBusy || isRunning || !versionId}
-              onClick={() =>
-                window.confirm(t('backups.version_confirm')) &&
-                void run(() => installServer(activeVariant.id, versionId, instanceId), 'backups.version_started')
-              }
+              onClick={() => setConfirmAction({ kind: 'version', variantId: activeVariant.id, versionId })}
             >
               {t('backups.version_update')}
             </Button>
@@ -165,6 +166,43 @@ export const BackupsTab: React.FC<BackupsTabProps> = ({ instanceId, isRunning, g
           </li>
         ))}
       </ul>
+
+      <Dialog
+        open={confirmAction !== null}
+        onOpenChange={(open) => !open && setConfirmAction(null)}
+        size="sm"
+        title={
+          confirmAction?.kind === 'version'
+            ? t('backups.version_confirm_title')
+            : t('backups.restore_confirm_title')
+        }
+        description={
+          confirmAction?.kind === 'version' ? t('backups.version_confirm') : t('backups.confirm_restore')
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmAction(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={isBusy}
+              onClick={() => {
+                const action = confirmAction;
+                setConfirmAction(null);
+                if (!action) return;
+                if (action.kind === 'restore') {
+                  void run(() => restoreBackup(instanceId, action.name), 'backups.restored');
+                } else {
+                  void run(() => installServer(action.variantId, action.versionId, instanceId), 'backups.version_started');
+                }
+              }}
+            >
+              {confirmAction?.kind === 'version' ? t('backups.version_update') : t('backups.restore')}
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 };

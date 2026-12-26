@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'motion/react';
@@ -24,8 +24,22 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const { t } = useTranslation();
   const [items, setItems] = useState<ToastItem[]>([]);
   const nextId = useRef(1);
+  const timersRef = useRef<Map<number, number>>(new Map());
+
+  useEffect(
+    () => () => {
+      for (const timer of timersRef.current.values()) window.clearTimeout(timer);
+      timersRef.current.clear();
+    },
+    []
+  );
 
   const dismiss = useCallback((id: number) => {
+    const timer = timersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
     setItems((current) => current.filter((item) => item.id !== id));
   }, []);
 
@@ -33,9 +47,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ({ title, description, variant = 'info' }) => {
       const id = nextId.current++;
       setItems((current) => [...current.slice(-3), { id, title, description, variant }]);
-      window.setTimeout(() => dismiss(id), AUTO_DISMISS_MS);
+      const timer = window.setTimeout(() => {
+        timersRef.current.delete(id);
+        setItems((current) => current.filter((item) => item.id !== id));
+      }, AUTO_DISMISS_MS);
+      timersRef.current.set(id, timer);
     },
-    [dismiss]
+    []
   );
 
   const api = useMemo(() => ({ toast }), [toast]);

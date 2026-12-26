@@ -150,8 +150,11 @@ export const CreateServerWizard: React.FC<CreateServerWizardProps> = ({
   // Reset to a fresh draft every time the wizard opens.
   useEffect(() => {
     if (isOpen && !wasOpen.current) {
-      // Preselect the first available game so Continue works straight away with sensible defaults.
-      const first = games.find((candidate) => candidate.status === 'available') ?? games[0];
+      // Preselect the first available game, falling back to beta; never preselect coming_soon.
+      const first =
+        games.find((candidate) => candidate.status === 'available') ??
+        games.find((candidate) => candidate.status === 'beta') ??
+        null;
       setDraft({
         ...INITIAL_DRAFT,
         origin: initialOrigin,
@@ -427,6 +430,7 @@ export const CreateServerWizard: React.FC<CreateServerWizardProps> = ({
                   update={update}
                   disabled={isBusy}
                   game={game}
+                  games={games}
                   instances={instances}
                   systemRamMb={systemRamMb}
                   defaultMemoryMb={defaultMemoryMb}

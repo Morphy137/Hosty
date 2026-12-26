@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Search, Save, Check } from 'lucide-react';
 import type { ConfigEntry, ConfigValue } from '../../types/daemon';
@@ -22,13 +22,28 @@ export const PropertiesTab: React.FC<PropertiesTabProps> = ({
   const { t } = useTranslation();
   const [isSavedFeedback, setIsSavedFeedback] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    },
+    []
+  );
 
   const handleSave = async () => {
     setIsSaving(true);
     try {
       await onSave();
       setIsSavedFeedback(true);
-      setTimeout(() => setIsSavedFeedback(false), 2000);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null;
+        setIsSavedFeedback(false);
+      }, 2000);
+    } catch {
+      // Parent handles reporting save errors.
+      setIsSavedFeedback(false);
     } finally {
       setIsSaving(false);
     }

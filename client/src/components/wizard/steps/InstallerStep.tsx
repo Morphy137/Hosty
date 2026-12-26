@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, CheckCircle2, ExternalLink, FileText, Loader2, Search } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ExternalLink, FileText, Loader2, RefreshCw, Search } from 'lucide-react';
 import { fetchInstallerBuilds, fetchInstallerVersions, inspectServerFile } from '../../../api/daemonApi';
 import type { InstallerVariant } from '../../../types/daemon';
 import { checkJava } from '../../../utils/javaRequirement';
 import { resolveLocalized } from '../../../utils/localized';
 import { Badge } from '../../ui/Badge';
+import { Button } from '../../ui/Button';
 import { Dropzone } from '../../ui/Dropzone';
 import { Input } from '../../ui/Input';
 import { Select } from '../../ui/Select';
@@ -29,17 +30,34 @@ export const InstallerStep: React.FC<CustomSetupProps> = ({ game, draft, update,
   const usesFile = requiresFile || install.useOwnFile;
 
   const [versions, setVersions] = useState<string[]>([]);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [versionsAttempt, setVersionsAttempt] = useState(0);
   const [isLoadingVersions, setIsLoadingVersions] = useState(false);
   const [isInspecting, setIsInspecting] = useState(false);
   const [filter, setFilter] = useState('');
   const [builds, setBuilds] = useState<string[]>([]);
   const [isLoadingBuilds, setIsLoadingBuilds] = useState(false);
 
-  const patch = (changes: Partial<typeof install>) => update({ install: { ...install, ...changes } });
+  const installRef = useRef(install);
+  useEffect(() => {
+    installRef.current = install;
+  }, [install]);
+  const inspectRequestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const patch = useCallback((changes: Partial<typeof install>) => {
+    update({ install: { ...installRef.current, ...changes } });
+  }, [update]);
 
   // The draft starts without a variant; settle on the game's default once its manifest is known.
   useEffect(() => {
-    if (variant && install.variant !== variant.id) update({ install: { ...install, variant: variant.id, version: '', build: '' } });
+    if (variant && install.variant !== variant.id) update({ install: { ...installRef.current, variant: variant.id, version: '', build: '' } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [variant?.id]);
 
@@ -47,11 +65,19 @@ export const InstallerStep: React.FC<CustomSetupProps> = ({ game, draft, update,
     if (!variant?.automatic || install.useOwnFile) return;
     let ignore = false;
     setIsLoadingVersions(true);
+    setVersionsError(null);
     fetchInstallerVersions(game.id, variant.id)
       .then((list) => {
         if (ignore) return;
         setVersions(list);
-        if (!list.includes(install.version)) update({ install: { ...install, variant: variant.id, version: list[0] ?? '', build: '' } });
+        if (!list.includes(installRef.current.version)) {
+          update({ install: { ...installRef.current, variant: variant.id, version: list[0] ?? '', build: '' } });
+        }
+      })
+      .catch((error: unknown) => {
+        if (ignore) return;
+        setVersions([]);
+        setVersionsError(error instanceof Error ? error.message : String(error));
       })
       .finally(() => {
         if (!ignore) setIsLoadingVersions(false);
@@ -61,7 +87,7 @@ export const InstallerStep: React.FC<CustomSetupProps> = ({ game, draft, update,
     };
     // `install.version` is intentionally excluded: the list is refetched per variant only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [game.id, variant?.id, variant?.automatic, install.useOwnFile]);
+  }, [game.id, variant?.id, variant?.automatic, install.useOwnFile, versionsAttempt]);
 
   // The loader builds of the chosen version; the user may keep the latest one (empty value) or pick another.
   useEffect(() => {
@@ -74,6 +100,9 @@ export const InstallerStep: React.FC<CustomSetupProps> = ({ game, draft, update,
     fetchInstallerBuilds(game.id, variant.id, install.version)
       .then((list) => {
         if (!ignore) setBuilds(list);
+      })
+      .catch(() => {
+        if (!ignore) setBuilds([]);
       })
       .finally(() => {
         if (!ignore) setIsLoadingBuilds(false);
@@ -89,24 +118,29 @@ export const InstallerStep: React.FC<CustomSetupProps> = ({ game, draft, update,
   }, [isValid, onValidityChange]);
 
   const attachFile = (file: File) => {
+    const requestId = ++inspectRequestIdRef.current;
     patch({ file, fileInfo: null });
     setIsInspecting(true);
     inspectServerFile(game.id, file)
       .then((fileInfo) => {
+        if (!mountedRef.current || requestId !== inspectRequestIdRef.current) return;
+        const latest = installRef.current;
         update({
           install: {
-            ...install,
+            ...latest,
             file,
             fileInfo,
             useOwnFile: true,
-            variant: fileInfo.variant ?? install.variant
+            variant: fileInfo.variant ?? latest.variant
           }
         });
       })
       .catch(() => {
         // Detection is advisory; the user can still choose the variant manually.
       })
-      .finally(() => setIsInspecting(false));
+      .finally(() => {
+        if (mountedRef.current && requestId === inspectRequestIdRef.current) setIsInspecting(false);
+      });
   };
 
   const visibleVersions = useMemo(
@@ -215,9 +249,22 @@ export const InstallerStep: React.FC<CustomSetupProps> = ({ game, draft, update,
             />
           </div>
           <div className="max-h-44 overflow-y-auto rounded-[6px] border border-hairline">
-            {visibleVersions.length === 0 && !isLoadingVersions && (
+            {versionsError && !isLoadingVersions ? (
+              <div className="flex items-center justify-between gap-2 p-3 text-[12px]">
+                <span className="text-danger-fg">{t('wizard.version_load_error')}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                  onClick={() => setVersionsAttempt((attempt) => attempt + 1)}
+                >
+                  {t('wizard.retry')}
+                </Button>
+              </div>
+            ) : visibleVersions.length === 0 && !isLoadingVersions ? (
               <p className="p-3 text-[12px] text-mute">{t('wizard.version_none')}</p>
-            )}
+            ) : null}
             {visibleVersions.map((version) => (
               <button
                 key={version}

@@ -48,35 +48,48 @@ export const OriginStep: React.FC<OriginStepProps> = ({
   setInspectError
 }) => {
   const { t } = useTranslation();
+  const inspectRequestIdRef = React.useRef(0);
+  const draftRef = React.useRef(draft);
+  React.useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
 
   const runInspection = async (folder: string) => {
+    const requestId = ++inspectRequestIdRef.current;
     const trimmed = folder.trim();
     update({ importPath: folder, importInfo: null });
     setInspectError(null);
-    if (!trimmed) return;
+    if (!trimmed) {
+      setIsInspecting(false);
+      return;
+    }
 
+    const selectedGameId = draftRef.current.gameId;
     setIsInspecting(true);
     try {
-      const info = await inspectFolder(trimmed, draft.gameId);
-      if (info.gameId && info.gameId !== draft.gameId) {
+      const info = await inspectFolder(trimmed, selectedGameId);
+      if (requestId !== inspectRequestIdRef.current) return;
+      if (info.gameId && info.gameId !== selectedGameId) {
         // Reject folders of another game up front instead of failing at install time.
         update({ importPath: folder, importInfo: null });
-        setInspectError(t('wizard.import_wrong_game', { detected: info.gameId, selected: draft.gameId }));
+        setInspectError(t('wizard.import_wrong_game', { detected: info.gameId, selected: selectedGameId }));
         return;
       }
+      const latest = draftRef.current;
       update({
         importPath: folder,
         importInfo: info,
         name: info.suggestedName,
-        instanceId: draft.idTouched ? draft.instanceId : slugifyInstanceId(info.suggestedName),
-        motd: info.motd ?? draft.motd,
-        port: info.port ?? draft.port,
-        maxPlayers: info.maxPlayers ?? draft.maxPlayers
+        instanceId: latest.idTouched ? latest.instanceId : slugifyInstanceId(info.suggestedName),
+        motd: info.motd ?? latest.motd,
+        port: info.port ?? latest.port,
+        maxPlayers: info.maxPlayers ?? latest.maxPlayers
       });
     } catch (error) {
+      if (requestId !== inspectRequestIdRef.current) return;
       setInspectError(error instanceof Error ? error.message : String(error));
     } finally {
-      setIsInspecting(false);
+      if (requestId === inspectRequestIdRef.current) setIsInspecting(false);
     }
   };
 
@@ -84,8 +97,8 @@ export const OriginStep: React.FC<OriginStepProps> = ({
     try {
       const selected = await pickServerFile(t('import_server.picker_title'));
       if (selected) await runInspection(selected);
-    } catch {
-      // The picker is a convenience; the path can still be typed.
+    } catch (error) {
+      setInspectError(error instanceof Error ? error.message : String(error));
     }
   };
 

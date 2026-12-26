@@ -18,16 +18,30 @@ const isFilled = (value: string | number | boolean | undefined): boolean =>
 /** Game-specific step: rendered entirely from the driver's `setupSchema`. */
 export const SetupStep: React.FC<SetupStepProps> = ({ game, draft, update, disabled, javaMajor, onValidityChange }) => {
   const { t } = useTranslation();
-  const customFields = game.setupSchema.filter((field) => field.type === 'custom');
-  const plainFields = game.setupSchema.filter((field) => field.type !== 'custom');
-  const [customValid, setCustomValid] = React.useState(true);
+  const customFields = React.useMemo(
+    () => game.setupSchema.filter((field) => field.type === 'custom'),
+    [game.setupSchema]
+  );
+  const plainFields = React.useMemo(
+    () => game.setupSchema.filter((field) => field.type !== 'custom'),
+    [game.setupSchema]
+  );
+  const [customValidity, setCustomValidity] = React.useState<Record<string, boolean>>({});
 
-  // Required schema fields must have a value; custom components report their own validity.
+  // Required schema fields must have a value; every custom component must be registered and report valid.
   const requiredFilled = plainFields.every((field) => !field.required || isFilled(draft.setupValues[field.id]));
-  const hasCustomFields = customFields.length > 0;
+  const allCustomValid = customFields.every((field) => {
+    const isRegistered = Boolean(field.component && CUSTOM_SETUP_COMPONENTS[field.component]);
+    return isRegistered && customValidity[field.id] === true;
+  });
+
   React.useEffect(() => {
-    onValidityChange((!hasCustomFields || customValid) && requiredFilled);
-  }, [customValid, hasCustomFields, onValidityChange, requiredFilled]);
+    onValidityChange(allCustomValid && requiredFilled);
+  }, [allCustomValid, onValidityChange, requiredFilled]);
+
+  const handleCustomValidity = React.useCallback((fieldId: string, valid: boolean) => {
+    setCustomValidity((current) => (current[fieldId] === valid ? current : { ...current, [fieldId]: valid }));
+  }, []);
 
   return (
     <div className="space-y-5">
@@ -51,7 +65,7 @@ export const SetupStep: React.FC<SetupStepProps> = ({ game, draft, update, disab
             update={update}
             disabled={disabled}
             javaMajor={javaMajor}
-            onValidityChange={setCustomValid}
+            onValidityChange={(valid) => handleCustomValidity(field.id, valid)}
           />
         );
       })}
