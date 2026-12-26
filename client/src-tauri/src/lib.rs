@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use tauri::{Manager, RunEvent, State};
@@ -15,6 +15,39 @@ const PREFERRED_PORT: u16 = 4000;
 /// The daemon waits up to its stop timeout (30 s) for Java servers; leave headroom on top.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(45);
 const DEV_DAEMON_URL: &str = "http://localhost:4000";
+const MAX_DAEMON_LOG_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Poison-safe mutex accessor so a single panic cannot brick IPC commands or shutdown.
+fn lock_state<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Validates an external URL strictly before passing it to the OS launcher.
+fn is_safe_http_url(url: &str) -> bool {
+  let rest = if let Some(stripped) = url.strip_prefix("https://") {
+    stripped
+  } else if let Some(stripped) = url.strip_prefix("http://") {
+    stripped
+  } else {
+    return false;
+  };
+  if rest.is_empty() || url.len() > 2048 {
+    return false;
+  }
+  if url
+    .chars()
+    .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '"' | '\'' | '\\' | '<' | '>' | '`'))
+  {
+    return false;
+  }
+  let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+  let authority = &rest[..authority_end];
+  // Reject empty host or embedded userinfo credentials.
+  if authority.is_empty() || authority.contains('@') {
+    return false;
+  }
+  true
+}
 
 /// 256 random bits as hex; shared only with the sidecar and the UI of this run.
 fn generate_api_token() -> Result<String, String> {
@@ -46,17 +79,25 @@ fn pick_port() -> u16 {
     .unwrap_or(PREFERRED_PORT)
 }
 
+fn rotate_daemon_log(log_path: &PathBuf) {
+  let prev_path = log_path.with_file_name("daemon.log.prev");
+  if log_path.exists() {
+    let _ = fs::remove_file(&prev_path);
+    let _ = fs::rename(log_path, &prev_path);
+  }
+}
+
 fn start_daemon(app: &tauri::AppHandle) -> Result<(), String> {
   let state = app.state::<DaemonState>();
 
   let log_dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
   fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
-  *state.log_dir.lock().unwrap() = Some(log_dir.clone());
+  *lock_state(&state.log_dir) = Some(log_dir.clone());
 
   // `tauri dev` uses the daemon started by `npm run dev:daemon`, not the bundled sidecar.
   if cfg!(debug_assertions) {
     let url = std::env::var("VITE_DAEMON_URL").unwrap_or_else(|_| DEV_DAEMON_URL.to_string());
-    *state.url.lock().unwrap() = Some(url);
+    *lock_state(&state.url) = Some(url);
     return Ok(());
   }
 
@@ -90,15 +131,18 @@ fn start_daemon(app: &tauri::AppHandle) -> Result<(), String> {
     .spawn()
     .map_err(|e| e.to_string())?;
 
-  *state.url.lock().unwrap() = Some(format!("http://127.0.0.1:{port}"));
-  *state.api_token.lock().unwrap() = Some(api_token);
-  *state.child.lock().unwrap() = Some(child);
+  *lock_state(&state.url) = Some(format!("http://127.0.0.1:{port}"));
+  *lock_state(&state.api_token) = Some(api_token);
+  *lock_state(&state.child) = Some(child);
 
   let (terminated_tx, terminated_rx) = mpsc::channel::<()>();
-  *state.terminated.lock().unwrap() = Some(terminated_rx);
+  *lock_state(&state.terminated) = Some(terminated_rx);
 
   let log_path = log_dir.join("daemon.log");
+  rotate_daemon_log(&log_path);
+  let app_handle = app.clone();
   tauri::async_runtime::spawn(async move {
+    let mut written: u64 = 0;
     let mut log_file = OpenOptions::new()
       .create(true)
       .write(true)
@@ -108,9 +152,23 @@ fn start_daemon(app: &tauri::AppHandle) -> Result<(), String> {
     while let Some(event) = rx.recv().await {
       match event {
         CommandEvent::Stdout(line) | CommandEvent::Stderr(line) => {
-          if let Some(file) = log_file.as_mut() {
-            let _ = file.write_all(&line);
-            let _ = file.write_all(b"\n");
+          if log_file.is_some() {
+            if written >= MAX_DAEMON_LOG_BYTES {
+              drop(log_file.take());
+              rotate_daemon_log(&log_path);
+              log_file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&log_path)
+                .ok();
+              written = 0;
+            }
+            if let Some(active) = log_file.as_mut() {
+              let _ = active.write_all(&line);
+              let _ = active.write_all(b"\n");
+              written = written.saturating_add(line.len() as u64 + 1);
+            }
           }
         }
         CommandEvent::Error(message) => {
@@ -121,6 +179,13 @@ fn start_daemon(app: &tauri::AppHandle) -> Result<(), String> {
         CommandEvent::Terminated(payload) => {
           if let Some(file) = log_file.as_mut() {
             let _ = writeln!(file, "[sidecar exited] code={:?}", payload.code);
+          }
+          let state = app_handle.state::<DaemonState>();
+          if !state.shutting_down.load(Ordering::SeqCst) {
+            let mut err_slot = lock_state(&state.start_error);
+            if err_slot.is_none() {
+              *err_slot = Some(format!("Daemon exited unexpectedly (code {:?})", payload.code));
+            }
           }
           let _ = terminated_tx.send(());
           break;
@@ -135,13 +200,10 @@ fn start_daemon(app: &tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn get_daemon_url(state: State<'_, DaemonState>) -> Result<String, String> {
-  if let Some(error) = state.start_error.lock().unwrap().clone() {
+  if let Some(error) = lock_state(&state.start_error).clone() {
     return Err(error);
   }
-  state
-    .url
-    .lock()
-    .unwrap()
+  lock_state(&state.url)
     .clone()
     .ok_or_else(|| "Daemon has not been started".to_string())
 }
@@ -149,18 +211,20 @@ fn get_daemon_url(state: State<'_, DaemonState>) -> Result<String, String> {
 /// Empty in `tauri dev`, where the daemon is started by hand without authentication.
 #[tauri::command]
 fn get_daemon_token(state: State<'_, DaemonState>) -> String {
-  state.api_token.lock().unwrap().clone().unwrap_or_default()
+  lock_state(&state.api_token).clone().unwrap_or_default()
 }
 
 /// Opens an http(s) link in the user's default browser (webview links with target=_blank do nothing).
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-  if !(url.starts_with("https://") || url.starts_with("http://")) {
-    return Err("Only http(s) links can be opened".to_string());
+  if !is_safe_http_url(&url) {
+    return Err("Only safe http(s) links can be opened".to_string());
   }
 
   #[cfg(target_os = "windows")]
-  let result = std::process::Command::new("explorer").arg(&url).spawn();
+  let result = std::process::Command::new("rundll32")
+    .args(["url.dll,FileProtocolHandler", &url])
+    .spawn();
   #[cfg(target_os = "macos")]
   let result = std::process::Command::new("open").arg(&url).spawn();
   #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
@@ -171,10 +235,7 @@ fn open_external(url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_daemon_logs(state: State<'_, DaemonState>) -> Result<(), String> {
-  let dir = state
-    .log_dir
-    .lock()
-    .unwrap()
+  let dir = lock_state(&state.log_dir)
     .clone()
     .ok_or_else(|| "Log directory is not available".to_string())?;
 
@@ -199,8 +260,8 @@ fn shutdown_daemon_and_exit(app: &tauri::AppHandle, api: &tauri::ExitRequestApi)
     return;
   }
 
-  let child = state.child.lock().unwrap().take();
-  let terminated = state.terminated.lock().unwrap().take();
+  let child = lock_state(&state.child).take();
+  let terminated = lock_state(&state.terminated).take();
   let Some(mut child) = child else {
     return;
   };
@@ -213,10 +274,19 @@ fn shutdown_daemon_and_exit(app: &tauri::AppHandle, api: &tauri::ExitRequestApi)
 
   let handle = app.clone();
   std::thread::spawn(move || {
-    if let Some(rx) = terminated {
-      let _ = rx.recv_timeout(SHUTDOWN_GRACE);
+    let exited_cleanly = terminated
+      .map(|rx| rx.recv_timeout(SHUTDOWN_GRACE).is_ok())
+      .unwrap_or(false);
+    if !exited_cleanly {
+      #[cfg(target_os = "windows")]
+      {
+        let pid = child.pid();
+        let _ = std::process::Command::new("taskkill")
+          .args(["/pid", &pid.to_string(), "/T", "/F"])
+          .status();
+      }
+      let _ = child.kill();
     }
-    let _ = child.kill();
     handle.exit(0);
   });
 }
@@ -261,7 +331,7 @@ pub fn run() {
 
       if let Err(error) = start_daemon(app.handle()) {
         log::error!("failed to start daemon: {error}");
-        *app.state::<DaemonState>().start_error.lock().unwrap() = Some(error);
+        *lock_state(&app.state::<DaemonState>().start_error) = Some(error);
       }
       Ok(())
     })
