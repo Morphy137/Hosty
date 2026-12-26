@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { writeJsonAtomic } from '../JsonStore';
 
 export const BRIDGE_DIR_NAME = '.hosty';
 export const BRIDGE_CONFIG_FILE = 'bridge.json';
@@ -39,9 +40,8 @@ export function ensureBridgeConfig(instanceDir: string, instanceId: string, url:
   };
 
   const file = configPath(instanceDir);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   if (!existing || existing.url !== url || existing.instanceId !== instanceId) {
-    fs.writeFileSync(file, JSON.stringify(config, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    writeJsonAtomic(file, config, 0o600);
   }
   return config;
 }

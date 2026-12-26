@@ -51,6 +51,17 @@ const asBoolean = (value: unknown): boolean | undefined => (typeof value === 'bo
 const ARMOR_SLOTS = 4;
 const HOTBAR_SLOTS = 9;
 const MAIN_SLOTS = 27;
+const BRIDGE_AUTH_TIMEOUT_MS = 10_000;
+
+const safeSend = (ws: WebSocket, payload: string): boolean => {
+  if (ws.readyState !== 1) return false;
+  try {
+    ws.send(payload);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> {
   private readonly connections = new Map<string, WebSocket>();
@@ -87,12 +98,20 @@ export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> 
   }
 
   public handleConnection(ws: WebSocket): void {
+    const authTimer = setTimeout(() => {
+      if (!this.connectionInstances.has(ws)) {
+        this.reject(ws, undefined, 'UNAUTHORIZED', 'Bridge authentication timed out.');
+      }
+    }, BRIDGE_AUTH_TIMEOUT_MS);
+    authTimer.unref();
+
     ws.on('message', (raw) => {
       try {
         const json = JSON.parse(raw.toString()) as unknown;
         const boundInstance = this.connectionInstances.get(ws);
 
         if (!boundInstance) {
+          clearTimeout(authTimer);
           this.handleFirstMessage(ws, json);
           return;
         }
@@ -103,6 +122,7 @@ export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> 
     });
 
     const cleanup = () => {
+      clearTimeout(authTimer);
       const instanceId = this.connectionInstances.get(ws);
       if (instanceId && this.connections.get(instanceId) === ws) {
         this.connections.delete(instanceId);
@@ -119,7 +139,7 @@ export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> 
   private reject(ws: WebSocket, instanceId: string | undefined, code: string, message: string): void {
     const ack: HelloAckMessage = { type: 'HELLO_ACK', ok: false, error: { code, message } };
     if (ws.readyState === 1) {
-      ws.send(JSON.stringify(ack));
+      safeSend(ws, JSON.stringify(ack));
       ws.close(1008, code);
     }
     this.emit('bridge_rejected', instanceId, `${code}: ${message}`);
@@ -145,7 +165,7 @@ export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> 
         capabilities: LEGACY_CAPABILITIES,
         customActions: []
       });
-      ws.send(JSON.stringify({ type: 'HELLO_ACK', ok: true, protocolVersion: 0 } satisfies HelloAckMessage));
+      safeSend(ws, JSON.stringify({ type: 'HELLO_ACK', ok: true, protocolVersion: 0 } satisfies HelloAckMessage));
       return;
     }
 
@@ -180,7 +200,7 @@ export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> 
       customActions: hello.customActions ?? []
     });
     const ack: HelloAckMessage = { type: 'HELLO_ACK', ok: true, protocolVersion: BRIDGE_PROTOCOL_VERSION };
-    ws.send(JSON.stringify(ack));
+    safeSend(ws, JSON.stringify(ack));
   }
 
   private attach(ws: WebSocket, instanceId: string, session: BridgeSession): void {
@@ -248,8 +268,7 @@ export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> 
 
     if (session.protocolVersion === 0) {
       const legacy: BridgeActionMessage = { type: 'ACTION', ...action };
-      ws.send(JSON.stringify(legacy));
-      return true;
+      return safeSend(ws, JSON.stringify(legacy));
     }
 
     const { action: _legacyName, username, actionId, ...params } = action;
@@ -260,8 +279,7 @@ export class TelemetryBridgeManager extends EventEmitter<TelemetryBridgeEvents> 
       target: { type: 'player', name: username },
       params
     };
-    ws.send(JSON.stringify(message));
-    return true;
+    return safeSend(ws, JSON.stringify(message));
   }
 
   /**
