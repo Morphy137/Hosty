@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, ShieldCheck, Trash2 } from 'lucide-react';
 import { getGameLogoUrl } from '../../api/daemonApi';
@@ -6,6 +6,7 @@ import type { GamePackInfo } from '../../types/daemon';
 import { resolveLocalized } from '../../utils/localized';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { Dialog } from '../ui/Dialog';
 import { Switch } from '../ui/Switch';
 import { PackCard, PackLogo, type PackDetail } from './PackCard';
 
@@ -27,6 +28,7 @@ export const InstalledPackCard: React.FC<InstalledPackCardProps> = ({
   onTrust
 }) => {
   const { t, i18n } = useTranslation();
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
   const packId = pack.id;
   const description = resolveLocalized(pack.description ?? undefined, i18n.language);
   const category = pack.category ? t(`packs.category.${pack.category}`, { defaultValue: pack.category }) : null;
@@ -40,6 +42,7 @@ export const InstalledPackCard: React.FC<InstalledPackCardProps> = ({
   ];
 
   return (
+    <>
     <PackCard
       logo={<PackLogo src={packId && pack.loaded ? getGameLogoUrl(packId) : null} />}
       name={pack.name ?? pack.dir}
@@ -79,10 +82,11 @@ export const InstalledPackCard: React.FC<InstalledPackCardProps> = ({
             )}
             <button
               type="button"
+              disabled={isBusy}
               aria-label={t('packs.uninstall')}
               title={t('packs.uninstall')}
-              className="cursor-pointer rounded-[4px] p-1 text-mute hover:bg-surface-3 hover:text-danger-fg"
-              onClick={() => onUninstall(packId)}
+              className="cursor-pointer rounded-[4px] p-1 text-mute hover:bg-surface-3 hover:text-danger-fg disabled:cursor-not-allowed disabled:opacity-50"
+              onClick={() => setConfirmUninstall(true)}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -118,5 +122,32 @@ export const InstalledPackCard: React.FC<InstalledPackCardProps> = ({
         </>
       }
     />
+    {packId && (
+      <Dialog
+        open={confirmUninstall}
+        onOpenChange={(open) => !open && setConfirmUninstall(false)}
+        size="sm"
+        title={t('packs.uninstall_confirm_title', { name: pack.name ?? packId })}
+        description={t('packs.uninstall_confirm_description')}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmUninstall(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="danger"
+              disabled={isBusy}
+              onClick={() => {
+                setConfirmUninstall(false);
+                onUninstall(packId);
+              }}
+            >
+              {t('packs.uninstall')}
+            </Button>
+          </>
+        }
+      />
+    )}
+    </>
   );
 };
