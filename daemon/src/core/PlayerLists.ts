@@ -90,9 +90,13 @@ function readToggle(
   const format = configFormats[toggle.configFile];
   const file = resolveConfigPath(instanceDir, toggle.configFile);
   if (!format || !fs.existsSync(file)) return null;
-  const entry = readConfigFile(file, format).find((candidate) => candidate.key === toggle.key);
-  if (!entry) return false;
-  return entry.value === true || String(entry.value).toLowerCase() === 'true';
+  try {
+    const entry = readConfigFile(file, format).find((candidate) => candidate.key === toggle.key);
+    if (!entry) return false;
+    return entry.value === true || String(entry.value).toLowerCase() === 'true';
+  } catch {
+    return null;
+  }
 }
 
 /** Removes an entry from the list file while the server is stopped. Returns false when it was not listed. */

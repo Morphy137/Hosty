@@ -46,6 +46,26 @@ interface TrustStore {
 
 const sha256 = (file: string): string => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
+const isPathInside = (dir: string, candidate: string): boolean => {
+  const base = path.resolve(dir) + path.sep;
+  const resolved = path.resolve(candidate);
+  if (process.platform === 'win32') {
+    return resolved.toLowerCase().startsWith(base.toLowerCase());
+  }
+  return resolved.startsWith(base);
+};
+
+const clearRequireCacheForPack = (req: NodeJS.Require, packDir: string, driverFile: string): void => {
+  const resolvedDriver = path.resolve(driverFile);
+  const normalizedDriver = process.platform === 'win32' ? resolvedDriver.toLowerCase() : resolvedDriver;
+  for (const key of Object.keys(req.cache)) {
+    const normalizedKey = process.platform === 'win32' ? path.resolve(key).toLowerCase() : path.resolve(key);
+    if (normalizedKey === normalizedDriver || isPathInside(packDir, key)) {
+      delete req.cache[key];
+    }
+  }
+};
+
 /** Scans a folder of game packs, validates them and turns them into drivers. */
 export class PackLoader {
   constructor(private readonly gamesDir: string) {}
@@ -93,11 +113,26 @@ export class PackLoader {
     const target = path.join(this.gamesDir, id);
     fs.mkdirSync(this.gamesDir, { recursive: true });
     if (path.resolve(target) === source) throw new Error('This pack is already installed.');
-    fs.rmSync(target, { recursive: true, force: true });
-    fs.cpSync(source, target, {
-      recursive: true,
-      filter: (entry) => !['node_modules', '.git'].includes(path.basename(entry))
-    });
+    const suffix = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const staging = path.join(this.gamesDir, `.installing-${id}-${suffix}`);
+    const backup = path.join(this.gamesDir, `.replacing-${id}-${suffix}`);
+    try {
+      fs.cpSync(source, staging, {
+        recursive: true,
+        filter: (entry) => !['node_modules', '.git'].includes(path.basename(entry))
+      });
+      const hadExisting = fs.existsSync(target);
+      if (hadExisting) fs.renameSync(target, backup);
+      try {
+        fs.renameSync(staging, target);
+      } catch (error) {
+        if (hadExisting && fs.existsSync(backup)) fs.renameSync(backup, target);
+        throw error;
+      }
+      if (hadExisting) fs.rmSync(backup, { recursive: true, force: true });
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
     // A replaced driver.js must be approved again.
     this.revoke(id);
     return { id, dir: target };
@@ -195,7 +230,9 @@ export class PackLoader {
         info.trusted = trust[manifest.id] === sha256(driverFile);
         if (info.trusted) {
           try {
-            const required = createRequire(driverFile)(driverFile) as
+            const req = createRequire(driverFile);
+            clearRequireCacheForPack(req, dir, driverFile);
+            const required = req(driverFile) as
               | { createDriver?: PackDriverFactory; default?: PackDriverFactory }
               | PackDriverFactory;
             const factory = typeof required === 'function' ? required : (required.createDriver ?? required.default);

@@ -62,6 +62,7 @@ function createTesterServer({ port = 0, instanceId, token, onEvent = () => {} } 
   const wss = new WebSocketServer({ port, path: '/telemetry/bridge' });
   const report = { frames: [], invalid: 0, handshake: null, capabilities: [], customActions: [] };
   const sockets = new Set();
+  const authenticatedSockets = new Set();
 
   wss.on('connection', (socket) => {
     sockets.add(socket);
@@ -92,6 +93,7 @@ function createTesterServer({ port = 0, instanceId, token, onEvent = () => {} } 
         report.handshake = { accepted, versionOk, tokenOk, idOk, implementation: message.implementation };
         authenticated = accepted;
         if (accepted) {
+          authenticatedSockets.add(socket);
           report.capabilities = message.capabilities;
           report.customActions = message.customActions || [];
         }
@@ -121,7 +123,10 @@ function createTesterServer({ port = 0, instanceId, token, onEvent = () => {} } 
       onEvent({ kind: 'frame', message });
     });
 
-    socket.on('close', () => sockets.delete(socket));
+    socket.on('close', () => {
+      sockets.delete(socket);
+      authenticatedSockets.delete(socket);
+    });
   });
 
   return {
@@ -136,7 +141,9 @@ function createTesterServer({ port = 0, instanceId, token, onEvent = () => {} } 
         target: { type: 'player', name: playerName },
         params
       };
-      for (const socket of sockets) socket.send(JSON.stringify(frame));
+      for (const socket of authenticatedSockets) {
+        if (socket.readyState === 1) socket.send(JSON.stringify(frame));
+      }
       return frame;
     },
     address() {

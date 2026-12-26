@@ -6,6 +6,127 @@ import { readSyncedValues, writeSyncedValues } from './ConfigSync';
 import { TelemetryBridgeManager } from './bridge/TelemetryBridgeManager';
 import { deleteInstanceIcon, findInstanceIcon, saveInstanceIcon, type GameIconResult } from './InstanceIcon';
 import { readJsonFile, writeJsonAtomic } from './JsonStore';
+import { isSafeRelativePath } from './gamepacks/manifest';
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_SETTINGS_KEYS = new Set([
+  'name',
+  'motd',
+  'port',
+  'maxPlayers',
+  'minRamMb',
+  'maxRamMb',
+  'jvmArgs',
+  'javaPath',
+  'forceSaveOnStop',
+  'autostart',
+  'autoRestart',
+  'scheduledRestartHours',
+  'backupsKept',
+  'favorite',
+  'loader',
+  'loaderVersion',
+  'gameId',
+  'launchFile',
+  'gameConfig'
+]);
+
+/** Validates an untrusted settings patch before creating or updating an instance. */
+export function validateInstanceSettingsPatch(
+  raw: unknown,
+  existing?: { minRamMb: number; maxRamMb: number }
+): Partial<InstanceSettings> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new DaemonError('INVALID_PAYLOAD', 'Settings must be a JSON object.');
+  }
+  const input = raw as Record<string, unknown>;
+  const patch: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(input)) {
+    if (FORBIDDEN_KEYS.has(key) || !ALLOWED_SETTINGS_KEYS.has(key) || value === undefined) continue;
+    switch (key) {
+      case 'name':
+      case 'motd':
+      case 'javaPath':
+      case 'loader':
+      case 'loaderVersion':
+      case 'gameId':
+        if (typeof value !== 'string') throw new DaemonError('INVALID_PAYLOAD', `"${key}" must be a string.`);
+        patch[key] = value;
+        break;
+      case 'launchFile':
+        if (value !== '' && !isSafeRelativePath(value)) {
+          throw new DaemonError('INVALID_FILENAME', 'launchFile must be a safe relative path.');
+        }
+        patch[key] = value === '' ? undefined : value;
+        break;
+      case 'port':
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 65535) {
+          throw new DaemonError('INVALID_PAYLOAD', 'port must be an integer between 1 and 65535.');
+        }
+        patch[key] = value;
+        break;
+      case 'maxPlayers':
+      case 'backupsKept':
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+          throw new DaemonError('INVALID_PAYLOAD', `${key} must be an integer >= 1.`);
+        }
+        patch[key] = value;
+        break;
+      case 'minRamMb':
+      case 'maxRamMb':
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+          throw new DaemonError('INVALID_PAYLOAD', `${key} must be a positive number.`);
+        }
+        patch[key] = Math.floor(value);
+        break;
+      case 'scheduledRestartHours':
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+          throw new DaemonError('INVALID_PAYLOAD', 'scheduledRestartHours must be a number >= 0.');
+        }
+        patch[key] = value;
+        break;
+      case 'forceSaveOnStop':
+      case 'autostart':
+      case 'autoRestart':
+      case 'favorite':
+        if (typeof value !== 'boolean') throw new DaemonError('INVALID_PAYLOAD', `"${key}" must be a boolean.`);
+        patch[key] = value;
+        break;
+      case 'jvmArgs':
+        if (!Array.isArray(value) || !value.every((arg) => typeof arg === 'string')) {
+          throw new DaemonError('INVALID_PAYLOAD', 'jvmArgs must be an array of strings.');
+        }
+        patch[key] = value;
+        break;
+      case 'gameConfig': {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          throw new DaemonError('INVALID_PAYLOAD', 'gameConfig must be a JSON object.');
+        }
+        const cleaned: Record<string, string | number | boolean> = {};
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+          if (FORBIDDEN_KEYS.has(k)) continue;
+          if (typeof v !== 'string' && typeof v !== 'boolean' && !(typeof v === 'number' && Number.isFinite(v))) {
+            throw new DaemonError('INVALID_PAYLOAD', `gameConfig.${k} must be a string, number or boolean.`);
+          }
+          cleaned[k] = v;
+        }
+        patch[key] = cleaned;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const effectiveMin = (patch.minRamMb as number | undefined) ?? existing?.minRamMb;
+  const effectiveMax = (patch.maxRamMb as number | undefined) ?? existing?.maxRamMb;
+  if (effectiveMin !== undefined && effectiveMax !== undefined && effectiveMin > effectiveMax) {
+    throw new DaemonError('INVALID_PAYLOAD', 'minRamMb cannot exceed maxRamMb.');
+  }
+
+  return patch as Partial<InstanceSettings>;
+}
 
 const defaultGameId = (): string => driverRegistry.getDefaultGameId();
 
@@ -187,18 +308,45 @@ export class InstanceManager {
   }
 
   public getInstance(id: string): InstanceInfo | null {
-    return this.listInstances().find((inst) => inst.id === id) ?? null;
+    if (!id || id.includes('/') || id.includes('\\') || id.includes('\0') || id === '.' || id === '..') {
+      return null;
+    }
+    const localDir = path.resolve(this.instancesBaseDir, id);
+    const relative = path.relative(this.instancesBaseDir, localDir);
+    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative) && fs.existsSync(localDir)) {
+      try {
+        if (fs.statSync(localDir).isDirectory()) {
+          const isDeclaredLeftover =
+            declaredFolders().has(id) && !fs.existsSync(path.join(localDir, INSTANCE_SETTINGS_FILE));
+          if (!isDeclaredLeftover && this.isConfiguredDirectory(localDir)) {
+            return this.inspectInstance(id, localDir, false);
+          }
+        }
+      } catch {
+        // Fall through to imported registry lookup
+      }
+    }
+
+    const registry = this.loadRegistry();
+    const imported = Object.prototype.hasOwnProperty.call(registry.importedInstances, id)
+      ? registry.importedInstances[id]
+      : undefined;
+    if (imported && fs.existsSync(imported.path)) {
+      return this.inspectInstance(id, imported.path, true, imported.name, imported.createdAt, imported.gameId);
+    }
+    return null;
   }
 
   public createInstance(id: string, name?: string, customSettings?: Partial<InstanceSettings>): InstanceInfo {
     const safeId = this.sanitizeInstanceId(id);
+    const validated = customSettings ? validateInstanceSettingsPatch(customSettings) : {};
     const targetDir = path.join(this.instancesBaseDir, safeId);
 
     if (fs.existsSync(targetDir)) {
       throw new DaemonError('INVALID_PAYLOAD', `Instance "${safeId}" already exists.`);
     }
 
-    const gameId = customSettings?.gameId || defaultGameId();
+    const gameId = validated.gameId || defaultGameId();
     const driver = driverRegistry.getDriver(gameId);
 
     fs.mkdirSync(targetDir, { recursive: true });
@@ -207,30 +355,31 @@ export class InstanceManager {
     }
 
     const serverName = name?.trim() || safeId;
-    const port = customSettings?.port ?? this.findNextAvailablePort(driver.summary.defaultPort, driver.summary.portStride);
-    const motd = customSettings?.motd ?? `${driver.summary.name} - ${serverName}`;
-    const maxPlayers = customSettings?.maxPlayers ?? driver.summary.defaultMaxPlayers;
+    const port = validated.port ?? this.findNextAvailablePort(driver.summary.defaultPort, driver.summary.portStride);
+    const motd = validated.motd ?? `${driver.summary.name} - ${serverName}`;
+    const maxPlayers = validated.maxPlayers ?? driver.summary.defaultMaxPlayers;
 
     // The driver creates the game's initial files (e.g. a default config), core stays game-agnostic.
     driver.scaffoldInstance?.(targetDir, { port, motd, maxPlayers });
 
     const defaults = this.creationDefaults();
-    const maxRamMb = customSettings?.maxRamMb ?? defaults.memoryMb ?? DEFAULT_MAX_RAM_MB;
+    const maxRamMb = validated.maxRamMb ?? defaults.memoryMb ?? DEFAULT_MAX_RAM_MB;
     const settings: InstanceSettings = {
       name: serverName,
       motd,
       port,
       maxPlayers,
-      minRamMb: customSettings?.minRamMb ?? Math.min(DEFAULT_MIN_RAM_MB, maxRamMb),
+      minRamMb: validated.minRamMb ?? Math.min(DEFAULT_MIN_RAM_MB, maxRamMb),
       maxRamMb,
-      jvmArgs: customSettings?.jvmArgs ?? [],
-      javaPath: customSettings?.javaPath ?? defaults.javaPath ?? '',
-      forceSaveOnStop: customSettings?.forceSaveOnStop ?? true,
-      autostart: customSettings?.autostart ?? defaults.autostart ?? false,
-      loader: customSettings?.loader,
-      loaderVersion: customSettings?.loaderVersion,
+      jvmArgs: validated.jvmArgs ?? [],
+      javaPath: validated.javaPath ?? defaults.javaPath ?? '',
+      forceSaveOnStop: validated.forceSaveOnStop ?? true,
+      autostart: validated.autostart ?? defaults.autostart ?? false,
+      loader: validated.loader,
+      loaderVersion: validated.loaderVersion,
       gameId,
-      gameConfig: customSettings?.gameConfig
+      launchFile: validated.launchFile,
+      gameConfig: validated.gameConfig
     };
 
     writeJsonAtomic(path.join(targetDir, INSTANCE_SETTINGS_FILE), settings);
@@ -254,13 +403,18 @@ export class InstanceManager {
       // Writing the patch alone would silently drop the game, RAM, port... of this server.
       throw new DaemonError('SETTINGS_CORRUPT', `The settings of "${id}" are damaged and could not be recovered.`);
     }
-    if (patch.gameId && !driverRegistry.findDriver(patch.gameId)) {
-      throw new DaemonError('GAME_UNAVAILABLE', `The game "${patch.gameId}" is not installed or failed to load.`);
+    const existing = stored.status === 'ok' ? stored.value : {};
+    const validated = validateInstanceSettingsPatch(patch, {
+      minRamMb: existing.minRamMb ?? DEFAULT_MIN_RAM_MB,
+      maxRamMb: existing.maxRamMb ?? DEFAULT_MAX_RAM_MB
+    });
+    if (validated.gameId && !driverRegistry.findDriver(validated.gameId)) {
+      throw new DaemonError('GAME_UNAVAILABLE', `The game "${validated.gameId}" is not installed or failed to load.`);
     }
 
     const merged: InstanceSettings = {
-      ...(stored.status === 'ok' ? stored.value : {}),
-      ...patch
+      ...existing,
+      ...validated
     };
 
     writeJsonAtomic(path.join(instance.dir, INSTANCE_SETTINGS_FILE), merged);
@@ -268,7 +422,7 @@ export class InstanceManager {
     // Keep the game's own config file in sync with the instance settings (declared by the driver).
     const sync = driverRegistry.findDriver(merged.gameId || defaultGameId())?.summary.configSync;
     if (sync) {
-      writeSyncedValues(instance.dir, sync, { port: patch.port, motd: patch.motd, maxPlayers: patch.maxPlayers });
+      writeSyncedValues(instance.dir, sync, { port: validated.port, motd: validated.motd, maxPlayers: validated.maxPlayers });
     }
 
     return this.getInstance(id)!;

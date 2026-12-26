@@ -68,10 +68,14 @@ export function seedBundledPacks(bundledDir: string, gamesDir: string, loader: P
     const isUpgrade = previousVersion !== undefined && installedVersion !== null && isNewerVersion(manifest.version, installedVersion);
     if (!isFirstSeed && !isUpgrade) continue;
 
-    loader.install(source);
-    if (fs.existsSync(path.join(source, DRIVER_FILE))) loader.trust(manifest.id);
-    seeded[manifest.id] = manifest.version;
-    copied.push(manifest.id);
+    try {
+      loader.install(source);
+      if (fs.existsSync(path.join(source, DRIVER_FILE))) loader.trust(manifest.id);
+      seeded[manifest.id] = manifest.version;
+      copied.push(manifest.id);
+    } catch (error) {
+      console.warn(`[PackSeeder] Could not seed "${manifest.id}": ${(error as Error).message}`);
+    }
   }
 
   if (copied.length > 0) writeJsonAtomic(seededPath, seeded);

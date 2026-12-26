@@ -61,7 +61,7 @@ export class ModFileManager {
     }
 
     const base = path.basename(rawFilename.trim());
-    if (base !== rawFilename.trim() || base.includes('..') || /[/\\]/.test(rawFilename)) {
+    if (base !== rawFilename.trim() || base.includes('..') || /[/\\:]/.test(rawFilename)) {
       throw new DaemonError('INVALID_FILENAME', 'Path traversal is not allowed in filename.');
     }
 

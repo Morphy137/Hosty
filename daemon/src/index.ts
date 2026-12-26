@@ -5,6 +5,7 @@ import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import { loadConfig } from './config/env';
 import { ProcessSupervisor, PlayerState, ServerMetrics } from './core/ProcessSupervisor';
@@ -42,19 +43,28 @@ const config = loadConfig();
 config.javaPath = resolveJavaExecutable(config.javaPath);
 driverRegistry.loadPacks(config.gamesDir, config.bundledGamesDir);
 
+const ALLOWED_LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', 'tauri.localhost']);
+
+const isAllowedOrigin = (origin: string | undefined): boolean => {
+  if (!origin) return true;
+  if (config.allowedOrigins.includes(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'tauri:' && parsed.hostname === 'localhost') return true;
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      ALLOWED_LOCAL_HOSTNAMES.has(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+};
+
 const app = express();
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
-        config.allowedOrigins.includes(origin) ||
-        origin.startsWith('http://localhost') ||
-        origin.startsWith('http://127.0.0.1') ||
-        origin.startsWith('tauri://') ||
-        origin.startsWith('http://tauri.localhost') ||
-        origin.startsWith('https://tauri.localhost')
-      ) {
+      if (isAllowedOrigin(origin)) {
         callback(null, true);
       } else {
         callback(new DaemonError('INVALID_PAYLOAD', `Origin ${origin} not allowed by CORS`));
@@ -87,8 +97,29 @@ app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Missing or invalid API token.' } });
 });
 
+const WS_MAX_PAYLOAD_BYTES = 1024 * 1024;
+const WS_MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
+const WS_PING_INTERVAL_MS = 30_000;
+
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: WS_MAX_PAYLOAD_BYTES });
+const wsAlive = new WeakMap<WebSocket, boolean>();
+const wsHeartbeat = setInterval(() => {
+  wss.clients.forEach((client) => {
+    if (wsAlive.get(client) === false) {
+      client.terminate();
+      return;
+    }
+    wsAlive.set(client, false);
+    try {
+      client.ping();
+    } catch {
+      client.terminate();
+    }
+  });
+}, WS_PING_INTERVAL_MS);
+wsHeartbeat.unref();
+wss.on('close', () => clearInterval(wsHeartbeat));
 
 // Instance Manager oversees all folders under instances/
 const instancesRootDir = path.dirname(config.instanceDir);
@@ -160,8 +191,12 @@ const getActiveSupervisor = (): ProcessSupervisor | null => {
 const broadcast = (type: string, payload: unknown) => {
   const message = JSON.stringify({ type, payload });
   wss.clients.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (client.bufferedAmount > WS_MAX_BUFFERED_BYTES) return;
+    try {
       client.send(message);
+    } catch {
+      // Client disconnected mid-send
     }
   });
 };
@@ -474,6 +509,11 @@ app.post('/api/instances/:id/backups/:name/restore', (req, res, next) => {
       throw new DaemonError('SERVER_RUNNING', 'Stop the server before restoring a backup.');
     }
     const manager = new BackupManager(instance.dir);
+    try {
+      manager.assertExists(req.params.name);
+    } catch (error) {
+      throw new DaemonError('INVALID_PAYLOAD', error instanceof Error ? error.message : String(error));
+    }
     const driver = driverRegistry.getDriver(instance.gameId);
     // Safety copy so a wrong restore is never destructive.
     manager.create(driver.backupPaths?.(), instance.backupsKept + 1, 'prerestore');
@@ -846,15 +886,29 @@ const installerOf = (gameId: string): GameInstaller => {
   return installer;
 };
 
-/** Streams the raw request body to a temporary file and lets the game's installer classify it. */
+const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
+let uploadInProgress = false;
+
+/** Streams the raw request body to a temporary file (size-capped) and lets the game's installer classify it. */
 const inspectRequestFile = async (
   req: Request,
   installer: GameInstaller
 ): Promise<{ tempPath: string; inspection: InstallFileInfo }> => {
   const tempPath = path.join(os.tmpdir(), `hosty-upload-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  let received = 0;
+  const limiter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      received += chunk.length;
+      if (received > MAX_UPLOAD_BYTES) {
+        callback(new DaemonError('INVALID_PAYLOAD', 'Uploaded file exceeds the maximum allowed size.'));
+        return;
+      }
+      callback(null, chunk);
+    }
+  });
   try {
     // `pipeline` fails (instead of hanging) when the client aborts the upload.
-    await pipeline(req, fs.createWriteStream(tempPath));
+    await pipeline(req, limiter, fs.createWriteStream(tempPath));
   } catch (err) {
     fs.rmSync(tempPath, { force: true });
     throw err;
@@ -878,6 +932,7 @@ interface ProvisionRunContext {
   version: string;
   /** When set, a failed or cancelled job removes the instance this request created. */
   rollbackInstanceId?: string;
+  onSuccess?: () => void;
   run: (hooks: ProvisionHooks) => Promise<void>;
   javaPath: string;
 }
@@ -905,6 +960,7 @@ const startProvisionJob = (ctx: ProvisionRunContext): string => {
         onBytes: (received, total) => provisionJobs.update(job.id, { bytesReceived: received, bytesTotal: total })
       });
 
+      ctx.onSuccess?.();
       if (instanceManager.getActiveInstanceId() !== ctx.instanceId) {
         instanceManager.setActiveInstanceId(ctx.instanceId);
       }
@@ -951,6 +1007,7 @@ app.post('/api/games/:gameId/installer/inspect-file', async (req, res, next) => 
 app.post('/api/instances/upload-server-file', async (req, res, next) => {
   let tempPath: string | null = null;
   let createdInstanceId: string | undefined;
+  let reservedUpload = false;
   try {
     const instanceId = req.query.instanceId as string;
     const instanceName = (req.query.name as string) || undefined;
@@ -958,9 +1015,11 @@ app.post('/api/instances/upload-server-file', async (req, res, next) => {
       throw new DaemonError('INVALID_PAYLOAD', 'instanceId query parameter is required.');
     }
     assertInstanceIdle(instanceId, 'upload a server file');
-    if (provisionJobs.hasRunning()) {
+    if (uploadInProgress || provisionJobs.hasRunning()) {
       throw new DaemonError('INSTALL_IN_PROGRESS', 'An installation is already in progress.');
     }
+    uploadInProgress = true;
+    reservedUpload = true;
 
     const settings = parseSettingsQuery(req.query.settings);
     const existing = instanceManager.getInstance(instanceId);
@@ -1021,6 +1080,7 @@ app.post('/api/instances/upload-server-file', async (req, res, next) => {
     }
     next(err);
   } finally {
+    if (reservedUpload) uploadInProgress = false;
     if (tempPath) fs.rmSync(tempPath, { force: true });
   }
 });
@@ -1201,16 +1261,36 @@ app.post('/api/instances/:id/player-lists/:listId/toggle', async (req, res, next
   }
 });
 
+const resolveContainedPackFile = (gameId: string, relative: string): string | null => {
+  const packDir = driverRegistry.resolvePackFile(gameId, '.');
+  const file = driverRegistry.resolvePackFile(gameId, relative);
+  if (!packDir || !file) return null;
+  const resolvedBase = path.resolve(packDir);
+  const resolvedFile = path.resolve(file);
+  const rel = path.relative(resolvedBase, resolvedFile);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  if (!fs.existsSync(resolvedFile)) return null;
+  try {
+    const realBase = fs.realpathSync(resolvedBase);
+    const realFile = fs.realpathSync(resolvedFile);
+    const realRel = path.relative(realBase, realFile);
+    if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return null;
+    return realFile;
+  } catch {
+    return null;
+  }
+};
+
 // ---- Game packs: logos, setup schema, pack management ------------------------------------------
 app.get('/api/games/:gameId/logo', (req, res, next) => {
   try {
     const { gameId } = req.params;
     const manifest = driverRegistry.getManifest(gameId);
-    const file = manifest?.logo ? driverRegistry.resolvePackFile(gameId, manifest.logo) : null;
-    if (!file || !fs.existsSync(file)) {
+    const file = manifest?.logo ? resolveContainedPackFile(gameId, manifest.logo) : null;
+    if (!file) {
       throw new DaemonError('CONFIG_NOT_FOUND', `Game "${gameId}" has no logo.`);
     }
-    res.sendFile(path.resolve(file), { dotfiles: 'allow' }); // the games folder may sit under a dot-folder
+    res.sendFile(file, { dotfiles: 'allow' }); // already verified inside pack folder via realpathSync
   } catch (err) {
     next(err);
   }
@@ -1222,15 +1302,12 @@ app.get('/api/games/:gameId/files', (req, res, next) => {
   try {
     const { gameId } = req.params;
     const relative = typeof req.query.path === 'string' ? req.query.path : '';
-    const file = PACK_IMAGE.test(relative) ? driverRegistry.resolvePackFile(gameId, relative) : null;
-    const packDir = driverRegistry.resolvePackFile(gameId, '.');
-    const rel = file && packDir ? path.relative(path.resolve(packDir), path.resolve(file)) : '..';
-    const inside = Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
-    if (!file || !inside || !fs.existsSync(file)) {
+    const file = PACK_IMAGE.test(relative) ? resolveContainedPackFile(gameId, relative) : null;
+    if (!file) {
       throw new DaemonError('CONFIG_NOT_FOUND', `Game "${gameId}" has no file "${relative}".`);
     }
     res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.sendFile(path.resolve(file), { dotfiles: 'allow' }); // already confined to the pack folder
+    res.sendFile(file, { dotfiles: 'allow' }); // already verified inside pack folder via realpathSync
   } catch (err) {
     next(err);
   }
@@ -1359,7 +1436,7 @@ app.post('/api/game-packs/:packId/enabled', (req, res, next) => {
 app.delete('/api/game-packs/:packId', (req, res, next) => {
   try {
     const packId = req.params.packId;
-    const inUse = instanceManager.listInstances().some((instance) => instance.gameId === packId);
+    const inUse = instanceManager.listInstances().some((instance) => instance.gameId.toLowerCase() === packId.toLowerCase());
     if (inUse) {
       throw new DaemonError('SERVER_RUNNING', `Remove the "${packId}" servers before uninstalling this game pack.`);
     }
@@ -1392,12 +1469,15 @@ const readLocaleFile = (code: string): LocaleFile | null => {
   return null;
 };
 
+const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const mergeLocale = (base: Record<string, unknown>, overlay: Record<string, unknown>): Record<string, unknown> => {
   const result: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(overlay)) {
-    const current = result[key];
+    if (FORBIDDEN_MERGE_KEYS.has(key)) continue;
+    const current = Object.prototype.hasOwnProperty.call(result, key) ? result[key] : undefined;
     result[key] =
-      value && typeof value === 'object' && current && typeof current === 'object'
+      value && typeof value === 'object' && !Array.isArray(value) && current && typeof current === 'object' && !Array.isArray(current)
         ? mergeLocale(current as Record<string, unknown>, value as Record<string, unknown>)
         : value;
   }
@@ -1422,9 +1502,11 @@ app.get('/api/locales', (_req, res) => {
     }
   }
   const locales = [...codes]
-    .map((code) => ({ code, name: readLocaleFile(code)?._meta?.name ?? code, valid: readLocaleFile(code) !== null }))
-    .filter((locale) => locale.valid)
-    .map(({ code, name }) => ({ code, name }))
+    .flatMap((code) => {
+      const parsed = readLocaleFile(code);
+      if (!parsed) return [];
+      return [{ code, name: parsed._meta?.name ?? code }];
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
   res.json({ localesDir: config.localesDir, locales });
 });
@@ -1577,7 +1659,12 @@ app.post('/api/provisioning/install', async (req, res, next) => {
       : instanceManager.getInstance(instanceManager.getActiveInstanceId());
     const gameId = target?.gameId ?? settings?.gameId ?? driverRegistry.getDefaultGameId();
     const installer = installerOf(gameId);
+    const declaredVariants = driverRegistry.getDriver(gameId).summary.installer?.variants;
+    if (declaredVariants && !declaredVariants.some((candidate) => candidate.id === variant)) {
+      throw new DaemonError('INVALID_LOADER', `Variant "${variant}" is not supported for "${gameId}".`);
+    }
     let createdInstanceId: string | undefined;
+    let deferredSettingsUpdate: (() => void) | undefined;
     if (!target && instanceId) {
       // Variant and version are persisted in the same step that creates the instance.
       target = instanceManager.createInstance(instanceId, instanceName, {
@@ -1589,12 +1676,15 @@ app.post('/api/provisioning/install', async (req, res, next) => {
       createdInstanceId = target.id;
     } else if (target) {
       // Changing the version of an existing server: keep a restorable copy first.
+      const existingTargetId = target.id;
       try {
         new BackupManager(target.dir).create(driverRegistry.getDriver(gameId).backupPaths?.(), target.backupsKept + 1, 'preupdate');
       } catch (error) {
         throw new DaemonError('INVALID_PAYLOAD', `Could not back up before updating: ${error instanceof Error ? error.message : String(error)}`);
       }
-      instanceManager.updateInstanceSettings(target.id, { loader: variant, loaderVersion: version });
+      deferredSettingsUpdate = () => {
+        instanceManager.updateInstanceSettings(existingTargetId, { loader: variant, loaderVersion: version });
+      };
     }
     if (!target) {
       throw new DaemonError('CONFIG_NOT_FOUND', 'No instance available to install into.');
@@ -1606,6 +1696,7 @@ app.post('/api/provisioning/install', async (req, res, next) => {
       loader: variant,
       version,
       rollbackInstanceId: createdInstanceId,
+      onSuccess: deferredSettingsUpdate,
       javaPath: target.javaPath || config.javaPath,
       run: (hooks) => installer.install(targetDir, variant, version, hooks, build || undefined)
     });
@@ -1681,6 +1772,9 @@ function createMockInventory(username: string): PlayerInventoryData {
 
 // WebSocket Handling
 wss.on('connection', (ws, req) => {
+  wsAlive.set(ws, true);
+  ws.on('pong', () => wsAlive.set(ws, true));
+
   const url = req?.url || '/';
   if (url.startsWith('/telemetry/bridge') || url.startsWith('/bridge')) {
     telemetryBridge.handleConnection(ws);
@@ -1693,6 +1787,9 @@ wss.on('connection', (ws, req) => {
       ws.close(1008, 'UNAUTHORIZED');
       return;
     }
+  } else if (!isAllowedOrigin(req?.headers.origin)) {
+    ws.close(1008, 'ORIGIN_NOT_ALLOWED');
+    return;
   }
 
   const activeSup = getActiveSupervisor();
@@ -1841,6 +1938,8 @@ const shutdown = async (reason: string): Promise<void> => {
   } catch (err) {
     console.error('Error while stopping servers:', err);
   }
+  registry.flushAllLogs();
+  clearInterval(wsHeartbeat);
   wss.clients.forEach((client) => client.close());
   server.close();
   process.exit(0);

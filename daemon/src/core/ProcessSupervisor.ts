@@ -1,4 +1,4 @@
-import { spawn as nodeSpawn, ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from 'child_process';
+import { spawn as nodeSpawn, ChildProcess, ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from 'child_process';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
@@ -102,6 +102,8 @@ const CONSOLE_LINE_ENDING = '\r\n';
 const CONSOLE_BUFFER_LINES = 500;
 const CONSOLE_LOG_RELATIVE = path.join('.hosty', 'console.log');
 const CONSOLE_LOG_FLUSH_MS = 1000;
+const CONSOLE_LOG_MAX_BYTES = 5 * 1024 * 1024;
+const CONSOLE_LOG_TAIL_BYTES = 256 * 1024;
 const MAX_CRASH_RESTARTS = 5;
 const DEFAULT_RESTART_BACKOFF_MS = 2000;
 const MAX_RESTART_BACKOFF_MS = 60_000;
@@ -138,11 +140,62 @@ export function normalizeCpuPercent(perCorePercent: number, cores: number = os.c
   return Number(Math.min(100, Math.max(0, share)).toFixed(1));
 }
 
+/**
+ * Kills a child process and all of its descendants. On Windows, wrapper processes (`cmd.exe`, `steamcmd.exe`)
+ * do not forward signals, so `taskkill /T /F` is used with a fallback to `child.kill()`. On POSIX, callers
+ * spawn detached process groups so signalling `-pid` reaches the whole tree.
+ */
+export function killProcessTree(child: Pick<ChildProcess, 'pid' | 'kill'>): void {
+  const pid = child.pid;
+  if (!pid) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already exited
+    }
+    return;
+  }
+  if (process.platform === 'win32') {
+    try {
+      const killer = nodeSpawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      killer.on('error', () => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Already exited
+        }
+      });
+      killer.unref();
+      return;
+    } catch {
+      // Fallback below
+    }
+  } else {
+    try {
+      process.kill(-pid, 'SIGKILL');
+      return;
+    } catch {
+      // Fallback below (e.g. not a process group leader or already exited)
+    }
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // Already exited
+  }
+}
+
 export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
   private process: ChildProcessWithoutNullStreams | null = null;
   private metricsTimer: NodeJS.Timeout | null = null;
+  private metricsInFlight = false;
   private positionTimer: NodeJS.Timeout | null = null;
   private stopTimer: NodeJS.Timeout | null = null;
+  private restartTimer: NodeJS.Timeout | null = null;
+  private restartListener: ((status: ServerStatus) => void) | null = null;
   private readonly players = new Map<string, PlayerState>();
   /** Outstanding queries issued by the poller; their output is hidden from the console. */
   private readonly pendingQueries = new Set<string>();
@@ -180,14 +233,35 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
     return path.join(path.resolve(this.config.workingDir), CONSOLE_LOG_RELATIVE);
   }
 
-  /** Last lines of the previous run, so the console is not empty after reopening the app. */
+  /** Last lines of the previous run (bounded tail read), so the console is not empty after reopening the app. */
   private readPersistedConsole(): string[] {
+    const file = this.consoleLogPath();
+    let fd: number | null = null;
     try {
-      const content = fs.readFileSync(this.consoleLogPath(), 'utf-8');
+      const stat = fs.statSync(file);
+      if (stat.size <= 0) return [];
+      const start = Math.max(0, stat.size - CONSOLE_LOG_TAIL_BYTES);
+      const length = stat.size - start;
+      const buffer = Buffer.alloc(length);
+      fd = fs.openSync(file, 'r');
+      fs.readSync(fd, buffer, 0, length, start);
+      let content = buffer.toString('utf-8');
+      if (start > 0) {
+        const firstNewline = content.indexOf('\n');
+        content = firstNewline >= 0 ? content.slice(firstNewline + 1) : '';
+      }
       const lines = content.split('\n').filter((line) => line.length > 0);
       return lines.slice(-CONSOLE_BUFFER_LINES).map((line) => `${line}${CONSOLE_LINE_ENDING}`);
     } catch {
       return [];
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Best effort
+        }
+      }
     }
   }
 
@@ -211,6 +285,20 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
       if (!fs.existsSync(path.dirname(file))) {
         if (!fs.existsSync(path.resolve(this.config.workingDir))) return;
         fs.mkdirSync(path.dirname(file), { recursive: true });
+      }
+      const chunkBytes = Buffer.byteLength(chunk, 'utf-8');
+      let existingSize = 0;
+      try {
+        existingSize = fs.statSync(file).size;
+      } catch {
+        existingSize = 0;
+      }
+      if (existingSize > 0 && existingSize + chunkBytes > CONSOLE_LOG_MAX_BYTES) {
+        try {
+          fs.renameSync(file, `${file}.prev`);
+        } catch {
+          fs.truncateSync(file, 0);
+        }
       }
       fs.appendFileSync(file, chunk, 'utf-8');
     } catch {
@@ -317,6 +405,7 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
 
     this.stopRequested = false;
     this.clearCrashRestart();
+    this.clearPendingRestart();
     this.setStatus('STARTING');
 
     let child: ChildProcessWithoutNullStreams;
@@ -326,7 +415,8 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
       child = this.spawnProcess(command.executable, command.args, {
         cwd: launchPlan.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        windowsVerbatimArguments: command.verbatim
+        windowsVerbatimArguments: command.verbatim,
+        detached: process.platform !== 'win32'
       });
     } catch (err) {
       // Some failures (e.g. EINVAL for scripts, invalid arguments) are thrown synchronously by spawn.
@@ -345,6 +435,17 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
     this.startRestartSchedule();
   }
 
+  private writeStdin(data: string): boolean {
+    if (!this.process) return false;
+    try {
+      this.process.stdin.write(data);
+      return true;
+    } catch (err) {
+      this.emitConsole(`[Hypervisor] Failed to write to server stdin: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
   public sendCommand(command: string): boolean {
     const sanitized = command.replace(/[\r\n]+/g, ' ').trim();
     if (!sanitized) return false;
@@ -354,13 +455,13 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
       return false;
     }
 
-    this.process.stdin.write(`${sanitized}\n`);
-    return true;
+    return this.writeStdin(`${sanitized}\n`);
   }
 
   public stop(): void {
     this.stopRequested = true;
     this.clearCrashRestart();
+    this.clearPendingRestart();
     if (!this.process || this.status === 'STOPPING') return;
     if (!this.driver) {
       this.kill();
@@ -368,17 +469,13 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
     }
 
     if (this.config.forceSaveOnStop !== false) {
-      try {
-        const saveCmd = this.driver.buildSaveCommand();
-        if (saveCmd) this.process.stdin.write(saveCmd);
-      } catch {
-        // Stream might be closed
-      }
+      const saveCmd = this.driver.buildSaveCommand();
+      if (saveCmd) this.writeStdin(saveCmd);
     }
 
     this.setStatus('STOPPING');
     this.stopPositionPolling();
-    this.process.stdin.write(this.driver.buildStopCommand());
+    this.writeStdin(this.driver.buildStopCommand());
     this.stopTimer = setTimeout(() => {
       this.emitConsole(`[Hypervisor] Graceful stop timed out after ${this.config.stopTimeoutMs} ms, killing process.`);
       this.kill();
@@ -390,32 +487,74 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
       this.start();
       return;
     }
+    this.clearPendingRestart();
     const onStatus = (status: ServerStatus) => {
       if (status === 'OFFLINE') {
+        this.restartListener = null;
         this.removeListener('status', onStatus);
-        setTimeout(() => this.start(), 800);
+        if (this.restartTimer) clearTimeout(this.restartTimer);
+        this.restartTimer = setTimeout(() => {
+          this.restartTimer = null;
+          this.start();
+        }, 800);
       }
     };
+    this.restartListener = onStatus;
     this.on('status', onStatus);
-    this.stop();
+    // Stop without clearing the restart listener we just registered.
+    this.stopRequested = true;
+    this.clearCrashRestart();
+    if (this.status !== 'STOPPING') {
+      if (!this.driver) {
+        this.kill();
+        return;
+      }
+      if (this.config.forceSaveOnStop !== false) {
+        const saveCmd = this.driver.buildSaveCommand();
+        if (saveCmd) this.writeStdin(saveCmd);
+      }
+      this.setStatus('STOPPING');
+      this.stopPositionPolling();
+      this.writeStdin(this.driver.buildStopCommand());
+      this.stopTimer = setTimeout(() => {
+        this.emitConsole(`[Hypervisor] Graceful stop timed out after ${this.config.stopTimeoutMs} ms, killing process.`);
+        this.kill();
+      }, this.config.stopTimeoutMs);
+    }
   }
 
   public kill(): void {
     this.stopRequested = true;
+    this.clearCrashRestart();
+    this.clearPendingRestart();
     if (!this.process) return;
-    this.process.kill('SIGKILL');
+    killProcessTree(this.process);
+  }
+
+  private clearPendingRestart(): void {
+    if (this.restartListener) {
+      this.removeListener('status', this.restartListener);
+      this.restartListener = null;
+    }
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
   }
 
   private attachProcessListeners(child: ChildProcessWithoutNullStreams): void {
     const stdoutBuffer = new LineBuffer();
     const stderrBuffer = new LineBuffer();
 
-    child.stdout.on('data', (data: Buffer) => {
-      stdoutBuffer.push(data.toString()).forEach((line) => this.handleStdoutLine(line));
+    if (typeof child.stdout.setEncoding === 'function') child.stdout.setEncoding('utf8');
+    if (typeof child.stderr.setEncoding === 'function') child.stderr.setEncoding('utf8');
+
+    child.stdout.on('data', (data: Buffer | string) => {
+      stdoutBuffer.push(typeof data === 'string' ? data : data.toString('utf8')).forEach((line) => this.handleStdoutLine(line));
     });
 
-    child.stderr.on('data', (data: Buffer) => {
-      stderrBuffer.push(data.toString()).forEach((line) => this.emitConsole(line));
+    child.stderr.on('data', (data: Buffer | string) => {
+      stderrBuffer.push(typeof data === 'string' ? data : data.toString('utf8')).forEach((line) => this.emitConsole(line));
     });
 
     child.stdin.on('error', (err) => {
@@ -459,6 +598,7 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
     this.lastBridgeMetrics = undefined;
     this.players.clear();
     this.emit('players', []);
+    this.flushConsoleLog();
     this.setStatus('OFFLINE');
   }
 
@@ -491,6 +631,10 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
     }
 
     if (parsed.playerLeave) {
+      const prefix = `${parsed.playerLeave}:`;
+      for (const key of this.pendingQueries) {
+        if (key.startsWith(prefix)) this.pendingQueries.delete(key);
+      }
       if (this.players.delete(parsed.playerLeave)) {
         this.emitPlayers();
       }
@@ -547,10 +691,14 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
   private startMetrics(): void {
     this.stopMetrics();
     this.metricsTimer = setInterval(async () => {
-      const pid = this.process?.pid;
-      if (!pid) return;
+      if (this.metricsInFlight) return;
+      const child = this.process;
+      const pid = child?.pid;
+      if (!child || !pid) return;
+      this.metricsInFlight = true;
       try {
         const stats = await pidusage(pid);
+        if (this.process !== child) return;
         this.emit('metrics', {
           cpu: normalizeCpuPercent(stats.cpu),
           ramMb: Math.round(stats.memory / BYTES_PER_MEGABYTE),
@@ -565,6 +713,8 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
         });
       } catch {
         // The process may have exited between the pid check and sampling.
+      } finally {
+        this.metricsInFlight = false;
       }
     }, this.config.metricsIntervalMs);
   }
@@ -574,7 +724,7 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
       clearInterval(this.metricsTimer);
       this.metricsTimer = null;
     }
-    pidusage.clear();
+    this.metricsInFlight = false;
   }
 
   private setStatus(newStatus: ServerStatus): void {
@@ -648,7 +798,7 @@ export class ProcessSupervisor extends EventEmitter<ProcessSupervisorEvents> {
     const warnMs = this.config.restartWarnMs ?? DEFAULT_RESTART_WARN_MS;
     const seconds = Math.round(warnMs / 1000);
     const broadcast = this.driver?.buildBroadcastCommand?.(`Server restarting in ${seconds} seconds`);
-    if (broadcast && this.process) this.process.stdin.write(broadcast);
+    if (broadcast && this.process) this.writeStdin(broadcast);
     this.emitConsole(`[Hypervisor] Scheduled restart in ${seconds}s.`);
     this.restartWarnTimer = setTimeout(() => {
       this.restartWarnTimer = null;

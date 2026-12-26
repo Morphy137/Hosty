@@ -171,6 +171,12 @@ export class SupervisorRegistry extends EventEmitter<SupervisorRegistryEvents> {
     }
   }
 
+  public flushAllLogs(): void {
+    for (const sup of this.supervisors.values()) {
+      sup.flushConsoleLog();
+    }
+  }
+
   public isBridgeConnected(instanceId: string): boolean {
     return telemetryBridge.isBridgeConnected(instanceId);
   }

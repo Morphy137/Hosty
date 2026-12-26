@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { DaemonError } from '../errors';
@@ -24,6 +23,17 @@ export interface ProvisionRunner {
 }
 
 const SAFE_FILENAME = /^[A-Za-z0-9._-][A-Za-z0-9._ -]{0,127}$/;
+
+const renameWithFallback = (temp: string, target: string): void => {
+  try {
+    fs.renameSync(temp, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw error;
+    fs.copyFileSync(temp, target);
+    fs.rmSync(temp, { force: true });
+  }
+};
 
 /** Downloads one file declared by the game (`download` provider), verifying `sha256` when present. */
 export async function installDownload(
@@ -53,14 +63,13 @@ export async function installDownload(
   hooks.onPhase?.('download');
   hooks.onLog(`[Provisioner] Downloading ${filename}...`);
   try {
-    await downloadFile(url.toString(), temp, hooks);
-    if (spec.sha256) {
-      const actual = crypto.createHash('sha256').update(fs.readFileSync(temp)).digest('hex');
-      if (actual.toLowerCase() !== spec.sha256.toLowerCase()) {
-        throw new DaemonError('UPSTREAM_ERROR', 'The downloaded file failed its integrity check.');
-      }
-    }
-    fs.renameSync(temp, target);
+    await downloadFile(
+      url.toString(),
+      temp,
+      hooks,
+      spec.sha256 ? { algorithm: 'sha256', hex: spec.sha256 } : undefined
+    );
+    renameWithFallback(temp, target);
   } finally {
     fs.rmSync(temp, { force: true });
   }
@@ -89,9 +98,18 @@ export function buildProvisionRunner(spec: ProvisionSpec | undefined, ctx: Provi
     };
   }
 
+  let version = spec.filename;
+  if (!version) {
+    try {
+      version = path.basename(new URL(spec.url).pathname);
+    } catch {
+      throw new DaemonError('INVALID_PAYLOAD', `Invalid download URL: ${spec.url}`);
+    }
+  }
+
   return {
     provider: 'download',
-    version: spec.filename ?? path.basename(new URL(spec.url).pathname),
+    version,
     run: async (hooks) => {
       await installDownload(spec, ctx.instanceDir, hooks);
     }
