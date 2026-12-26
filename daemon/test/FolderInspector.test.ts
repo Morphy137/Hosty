@@ -79,6 +79,6 @@ describe('driver setup schemas', () => {
     expect(drivers.map((d) => d.status).every((s) => ['available', 'beta', 'coming_soon'].includes(s))).toBe(true);
     const zomboid = drivers.find((d) => d.id === 'project-zomboid');
     expect(zomboid?.setupSchema.map((field) => field.id)).toContain('pzBranch');
-    expect(drivers.find((d) => d.id === 'hytale')?.status).toBe('coming_soon');
+    expect(drivers.find((d) => d.id === 'hytale')?.status).toBe('beta');
   });
 });

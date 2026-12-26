@@ -60,11 +60,14 @@
     "console": {
       "placeholder": "Digite um comando do console...",
       "send": "Enviar",
-      "clear": "Limpar console"
+      "clear": "Limpar console",
+      "copied": "Copiado para a área de transferência",
+      "copy_failed": "Não foi possível copiar para a área de transferência"
     },
     "copy_ip_title": "Clique para copiar o IP",
     "console_source": "stdout",
     "console_ready": "Pronto. Aguardando a saída do processo...",
+    "players_count_online": "{{count}} online",
     "no_motd": "Este servidor não tem descrição",
     "bridge_badge_hint": "O Telemetry Bridge está conectado e enviando dados ao vivo."
   },
@@ -175,7 +178,8 @@
     "force_save_hint": "Envia primeiro o comando de salvar do jogo para não perder progresso.",
     "auto_restart_hint": "Se o servidor fechar inesperadamente, o Hosty o inicia de novo (até 5 tentativas).",
     "scheduled_restart_hint": "Reinicia o servidor a cada N horas enquanto estiver ligado, avisando os jogadores antes. 0 desativa.",
-    "backups_kept_hint": "Os backups mais antigos são apagados automaticamente quando um novo ultrapassa este número."
+    "backups_kept_hint": "Os backups mais antigos são apagados automaticamente quando um novo ultrapassa este número.",
+    "save_failed": "Não foi possível salvar as configurações do servidor"
   },
   "mod_files": {
     "total_mods": "Total de mods",
@@ -188,6 +192,7 @@
     "open_config": "Abrir configuração",
     "delete": "Excluir mod",
     "delete_confirm": "Tem certeza de que deseja excluir {{filename}}?",
+    "delete_confirm_title": "Excluir mod?",
     "directory_hint": "pasta /mods",
     "headers": {
       "index": "#",
@@ -330,6 +335,10 @@
     "UPSTREAM_ERROR": "Falha ao contatar os servidores de download. Verifique sua conexão com a internet.",
     "NETWORK_ERROR": "Não foi possível acessar o daemon do Hosty. Verifique se ele está em execução na porta 4000.",
     "UNKNOWN": "Ocorreu um erro inesperado.",
+    "canvas_unavailable": "Canvas não está disponível",
+    "invalid_image": "O arquivo selecionado não é uma imagem válida",
+    "install_cancelled": "Instalação cancelada.",
+    "install_failed": "A instalação falhou",
     "dismiss": "Dispensar"
   },
   "environment": {
@@ -469,7 +478,12 @@
     "bridge_later": "Você também pode instalá-lo ou verificá-lo depois em Editar servidor > Telemetry Bridge.",
     "warn_bridge": "O servidor foi criado, mas o Telemetry Bridge não pôde ser instalado. Você pode tentar novamente em Editar servidor.",
     "build_label": "Build do {{loader}}",
-    "build_latest": "Mais recente ({{build}})"
+    "build_latest": "Mais recente ({{build}})",
+    "version_load_error": "Não foi possível carregar as versões.",
+    "retry": "Tentar novamente",
+    "provision_download": "Download",
+    "provision_steamcmd": "SteamCMD",
+    "provision_steamcmd_branch": "SteamCMD ({{branch}})"
   },
   "config": {
     "no_files": "Este jogo não tem arquivos de configuração editáveis.",
@@ -523,7 +537,13 @@
     "catalog_empty": "O catálogo ainda não tem packs.",
     "install_catalog": "Instalar",
     "update": "Atualizar",
-    "up_to_date": "Instalado"
+    "up_to_date": "Instalado",
+    "search_placeholder": "Buscar no catálogo...",
+    "filter_category": "Filtrar por categoria",
+    "filter_all_categories": "Todas as categorias",
+    "catalog_no_matches": "Nenhum pacote corresponde à sua busca.",
+    "uninstall_confirm_title": "Desinstalar {{name}}?",
+    "uninstall_confirm_description": "Isso remove o pacote de jogo da sua pasta de jogos. Os dados dos servidores existentes não serão excluídos."
   },
   "mod_catalog": {
     "title": "Buscar mods",
@@ -588,6 +608,10 @@
     "version_title": "Versão do servidor",
     "version_hint": "Troque o loader ou a versão. Um backup é criado antes.",
     "version_confirm": "Atualizar a versão do servidor? Um backup é criado antes.",
+    "version_confirm_title": "Alterar a versão do servidor?",
+    "restore_confirm_title": "Restaurar backup?",
+    "select_variant": "Variante do servidor",
+    "select_version": "Versão do servidor",
     "version_update": "Atualizar",
     "version_started": "Atualização iniciada"
   },
@@ -602,6 +626,7 @@
     "forwarding_hint": "Encaminhe a porta {{port}} (TCP e UDP) no roteador para este computador e libere-a no firewall.",
     "firewall_button": "Permitir a porta {{port}} no firewall",
     "firewall_confirm": "Criar regras de entrada no firewall para a porta {{port}}? Exige administrador.",
+    "firewall_confirm_title": "Permitir a porta {{port}}?",
     "firewall_done": "Regras de firewall adicionadas para a porta {{port}}"
   },
   "settings": {

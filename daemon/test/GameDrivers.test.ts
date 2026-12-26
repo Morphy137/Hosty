@@ -255,18 +255,21 @@ describe('Game Drivers Architecture', () => {
       expect(plan.args).toContain('-Xmx8192M');
       expect(plan.args).toContain('-jar');
       expect(plan.args).toContain('HytaleServer.jar');
-      expect(plan.args).toContain('--port');
-      expect(plan.args).toContain('25570');
+      expect(plan.args).toContain('--assets');
+      expect(plan.args).toContain('Assets.zip');
+      expect(plan.args).toContain('--bind');
+      expect(plan.args).toContain('0.0.0.0:25570');
     });
 
     it('parses Hytale logs for server ready and player events', () => {
-      expect(driver.parseLogLine('Hytale Server started successfully')).toEqual({ isReady: true });
+      expect(driver.parseLogLine('Hytale Server Booted')).toEqual({ isReady: true });
+      expect(driver.parseLogLine('Server started on 0.0.0.0:5520')).toEqual({ isReady: true });
 
-      const join = driver.parseLogLine('Player "HeroKweebec" joined the world');
+      const join = driver.parseLogLine('Player joined: HeroKweebec');
       expect(join?.playerJoin?.username).toBe('HeroKweebec');
       expect(join?.playerJoin?.dimension).toBe('orbis');
 
-      const leave = driver.parseLogLine('Player "HeroKweebec" left the world');
+      const leave = driver.parseLogLine('Player left: HeroKweebec');
       expect(leave?.playerLeave).toBe('HeroKweebec');
     });
   });

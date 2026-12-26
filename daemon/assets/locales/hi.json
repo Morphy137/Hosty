@@ -60,11 +60,14 @@
     "console": {
       "placeholder": "कंसोल कमांड लिखें...",
       "send": "भेजें",
-      "clear": "कंसोल साफ़ करें"
+      "clear": "कंसोल साफ़ करें",
+      "copied": "क्लिपबोर्ड पर कॉपी किया गया",
+      "copy_failed": "क्लिपबोर्ड पर कॉपी नहीं हो सका"
     },
     "copy_ip_title": "IP कॉपी करने के लिए क्लिक करें",
     "console_source": "stdout",
     "console_ready": "तैयार। प्रोसेस आउटपुट की प्रतीक्षा है...",
+    "players_count_online": "{{count}} ऑनलाइन",
     "no_motd": "इस सर्वर का कोई विवरण नहीं है",
     "bridge_badge_hint": "टेलीमेट्री ब्रिज जुड़ा है और लाइव डेटा भेज रहा है।"
   },
@@ -175,7 +178,8 @@
     "force_save_hint": "पहले गेम का सेव कमांड भेजता है ताकि प्रगति न खोए।",
     "auto_restart_hint": "अगर सर्वर अचानक बंद हो, तो Hosty उसे फिर शुरू करता है (अधिकतम 5 प्रयास)।",
     "scheduled_restart_hint": "चलते समय हर N घंटे में सर्वर फिर शुरू करता है, पहले खिलाड़ियों को चेतावनी देता है। 0 से बंद।",
-    "backups_kept_hint": "नया बैकअप इस संख्या से अधिक होने पर पुराने बैकअप अपने आप हट जाते हैं।"
+    "backups_kept_hint": "नया बैकअप इस संख्या से अधिक होने पर पुराने बैकअप अपने आप हट जाते हैं।",
+    "save_failed": "सर्वर सेटिंग्स सहेजी नहीं जा सकीं"
   },
   "mod_files": {
     "total_mods": "कुल मॉड",
@@ -188,6 +192,7 @@
     "open_config": "कॉन्फ़िगरेशन खोलें",
     "delete": "मॉड हटाएँ",
     "delete_confirm": "क्या आप वाकई {{filename}} हटाना चाहते हैं?",
+    "delete_confirm_title": "मॉड हटाएँ?",
     "directory_hint": "/mods डायरेक्टरी",
     "headers": {
       "index": "#",
@@ -330,6 +335,10 @@
     "UPSTREAM_ERROR": "डाउनलोड सर्वर से संपर्क नहीं हो सका। अपना इंटरनेट कनेक्शन जाँचें।",
     "NETWORK_ERROR": "Hosty डेमन तक नहीं पहुँचा जा सका। सुनिश्चित करें कि वह पोर्ट 4000 पर चल रहा है।",
     "UNKNOWN": "एक अप्रत्याशित त्रुटि हुई।",
+    "canvas_unavailable": "Canvas उपलब्ध नहीं है",
+    "invalid_image": "चयनित फ़ाइल एक मान्य छवि नहीं है",
+    "install_cancelled": "इंस्टॉलेशन रद्द किया गया।",
+    "install_failed": "इंस्टॉलेशन विफल रहा",
     "dismiss": "बंद करें"
   },
   "environment": {
@@ -469,7 +478,12 @@
     "bridge_later": "आप इसे बाद में सर्वर संपादित करें > टेलीमेट्री ब्रिज से भी इंस्टॉल या जाँच सकते हैं।",
     "warn_bridge": "सर्वर बन गया, लेकिन टेलीमेट्री ब्रिज इंस्टॉल नहीं हो सका। आप सर्वर संपादित करें से फिर कोशिश कर सकते हैं।",
     "build_label": "{{loader}} बिल्ड",
-    "build_latest": "नवीनतम ({{build}})"
+    "build_latest": "नवीनतम ({{build}})",
+    "version_load_error": "संस्करण लोड नहीं हो सके।",
+    "retry": "फिर कोशिश करें",
+    "provision_download": "डाउनलोड",
+    "provision_steamcmd": "SteamCMD",
+    "provision_steamcmd_branch": "SteamCMD ({{branch}})"
   },
   "config": {
     "no_files": "इस गेम में संपादन योग्य कॉन्फ़िगरेशन फ़ाइलें नहीं हैं।",
@@ -523,7 +537,13 @@
     "catalog_empty": "कैटलॉग में अभी कोई पैक नहीं है।",
     "install_catalog": "इंस्टॉल करें",
     "update": "अपडेट करें",
-    "up_to_date": "इंस्टॉल किया गया"
+    "up_to_date": "इंस्टॉल किया गया",
+    "search_placeholder": "कैटलॉग में खोजें...",
+    "filter_category": "श्रेणी के अनुसार फ़िल्टर करें",
+    "filter_all_categories": "सभी श्रेणियाँ",
+    "catalog_no_matches": "आपकी खोज से कोई पैक मेल नहीं खाता।",
+    "uninstall_confirm_title": "{{name}} अनइंस्टॉल करें?",
+    "uninstall_confirm_description": "यह आपके गेम्स फ़ोल्डर से गेम पैक को हटा देता है। मौजूदा सर्वर डेटा नहीं हटाया जाएगा।"
   },
   "mod_catalog": {
     "title": "मॉड खोजें",
@@ -588,6 +608,10 @@
     "version_title": "सर्वर संस्करण",
     "version_hint": "लोडर या संस्करण बदलें। पहले बैकअप बनाया जाता है।",
     "version_confirm": "सर्वर संस्करण अपडेट करें? पहले बैकअप बनाया जाता है।",
+    "version_confirm_title": "सर्वर संस्करण बदलें?",
+    "restore_confirm_title": "बैकअप रिस्टोर करें?",
+    "select_variant": "सर्वर प्रकार",
+    "select_version": "सर्वर संस्करण",
     "version_update": "अपडेट करें",
     "version_started": "अपडेट शुरू हुआ"
   },
@@ -602,6 +626,7 @@
     "forwarding_hint": "राउटर पर पोर्ट {{port}} (TCP और UDP) को इस कंप्यूटर पर फ़ॉरवर्ड करें और फ़ायरवॉल में अनुमति दें।",
     "firewall_button": "फ़ायरवॉल में पोर्ट {{port}} की अनुमति दें",
     "firewall_confirm": "पोर्ट {{port}} के लिए इनबाउंड फ़ायरवॉल नियम बनाएं? प्रशासक अधिकार चाहिए।",
+    "firewall_confirm_title": "पोर्ट {{port}} की अनुमति दें?",
     "firewall_done": "पोर्ट {{port}} के लिए फ़ायरवॉल नियम जोड़े गए"
   },
   "settings": {
