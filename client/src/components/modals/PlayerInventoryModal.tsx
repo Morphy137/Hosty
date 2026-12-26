@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  X,
   RotateCcw,
   Trash2,
   Shield,
@@ -17,6 +16,8 @@ import { DimensionIcon } from '../common/DimensionIcon';
 import { PlayerAvatar } from '../players/PlayerInfo';
 import { ItemSlotIcon } from '../common/ItemSlotIcon';
 import { SlidingText } from '../common/SlidingText';
+import { Button } from '../ui/Button';
+import { Dialog } from '../ui/Dialog';
 
 interface PlayerInventoryModalProps {
   player: PlayerState | null;
@@ -64,15 +65,6 @@ export const PlayerInventoryModal: React.FC<PlayerInventoryModalProps> = ({
   }, [waiting]);
   const failed = !inventory && (error !== null && error !== undefined || timedOut);
 
-  // Prevent background scrollbar triggers while inventory modal is open
-  useEffect(() => {
-    const origOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = origOverflow;
-    };
-  }, []);
-
   if (!player) return null;
   const dimension = game?.playerView?.dimensions ? resolveDimension(game, player.dimension, i18n.language) : null;
 
@@ -111,8 +103,8 @@ export const PlayerInventoryModal: React.FC<PlayerInventoryModalProps> = ({
         onMouseLeave={() => setHoveredItem(null)}
         className={`relative w-11 h-11 rounded-[4px] border flex items-center justify-center select-none transition ${
           hasItem
-            ? 'bg-surface border-hairline-strong hover:border-accent dark:hover:border-success/80 hover:bg-surface-2 cursor-pointer shadow-2xs'
-            : 'bg-surface-3 dark:bg-surface-2/60 border-hairline-strong'
+            ? 'bg-surface border-hairline-strong hover:border-accent hover:bg-surface-2 cursor-pointer shadow-2xs'
+            : 'bg-surface-3 border-hairline-strong'
         }`}
       >
         {hasItem ? (
@@ -122,7 +114,7 @@ export const PlayerInventoryModal: React.FC<PlayerInventoryModalProps> = ({
 
             {/* Stack count badge */}
             {item.count > 1 && (
-              <span className="absolute bottom-0.5 right-1 font-mono text-[11px] font-bold text-ink drop-shadow-[0_1px_1px_rgba(255,255,255,0.9)] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,1)] pointer-events-none">
+              <span className="absolute bottom-0.5 right-1 rounded-[2px] bg-surface/85 px-0.5 font-mono text-[10px] font-bold leading-tight text-ink pointer-events-none">
                 {item.count}
               </span>
             )}
@@ -153,54 +145,61 @@ export const PlayerInventoryModal: React.FC<PlayerInventoryModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150 overflow-hidden">
-      <div className="geist-card bg-surface border border-hairline text-ink max-w-2xl w-full p-6 shadow-2xl flex flex-col gap-5 h-[min(40rem,90vh)] overflow-y-auto">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-hairline pb-4">
-          <div className="flex items-center gap-3">
-            <PlayerAvatar player={player} game={game} size={40} />
-            <div>
-              <h2 className="text-[16px] font-semibold text-ink tracking-[-0.3px] flex items-center gap-2">
-                <Package className="w-4 h-4 text-accent-fg" />
-                <SlidingText>{t('inventory.modal_title', { player: player.username })}</SlidingText>
-              </h2>
-              <div className="font-mono text-[12px] text-mute flex items-center gap-2 mt-0.5">
-                <span>{player.username}</span>
-                {dimension && (
-                  <>
-                    <span>&bull;</span>
-                    <span className="inline-flex items-center gap-1">
-                      <DimensionIcon dimension={dimension} className="w-3.5 h-3.5" />
-                      <span>{dimension.label}</span>
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
+    <>
+      <Dialog
+        open
+        onOpenChange={(open) => !open && onClose()}
+        size="lg"
+        height="fixed"
+        title={
+          <span className="flex items-center gap-3">
+            <PlayerAvatar player={player} game={game} size={36} />
+            <span className="flex items-center gap-2">
+              <Package className="w-4 h-4 text-accent-fg" />
+              <SlidingText>{t('inventory.modal_title', { player: player.username })}</SlidingText>
+            </span>
+          </span>
+        }
+        description={
+          <span className="font-mono text-[12px] text-mute flex items-center gap-2">
+            <span>{player.username}</span>
+            {dimension && (
+              <>
+                <span>&bull;</span>
+                <span className="inline-flex items-center gap-1">
+                  <DimensionIcon dimension={dimension} className="w-3.5 h-3.5" />
+                  <span>{dimension.label}</span>
+                </span>
+              </>
+            )}
+          </span>
+        }
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            <Button
               type="button"
+              size="sm"
+              variant="secondary"
               onClick={onRefresh}
               disabled={isLoading}
-              className="h-8 px-2.5 rounded-[4px] bg-surface hover:bg-surface-2 border border-hairline text-[12px] font-medium text-ink flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
-              title={t('inventory.refresh')}
+              leadingIcon={<RotateCcw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />}
             >
-              <RotateCcw className={`w-3.5 h-3.5 text-mute ${isLoading ? 'animate-spin' : ''}`} />
               <SlidingText>{t('inventory.refresh')}</SlidingText>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-[4px] hover:bg-surface-2 text-mute hover:text-ink transition cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            </Button>
+            {onClearInventory && (
+              <Button
+                type="button"
+                size="sm"
+                variant="danger"
+                onClick={onClearInventory}
+                leadingIcon={<Trash2 className="w-3.5 h-3.5" />}
+              >
+                <SlidingText>{t('inventory.clear_inventory_button')}</SlidingText>
+              </Button>
+            )}
           </div>
-        </div>
-
+        }
+      >
         {/* Content Body */}
         {failed ? (
           <div className="h-64 flex flex-col items-center justify-center p-8 text-center space-y-3">
@@ -217,7 +216,7 @@ export const PlayerInventoryModal: React.FC<PlayerInventoryModalProps> = ({
             <p className="text-[13px] text-mute">{t('inventory.loading')}</p>
           </div>
         ) : (
-          <div className="flex flex-col gap-5">
+          <div className="flex flex-col gap-5 py-2">
             <div className="flex gap-6 items-start justify-center">
               {/* Left Column: Equipment (Armor & Offhand) */}
               <div className="space-y-2">
@@ -270,23 +269,9 @@ export const PlayerInventoryModal: React.FC<PlayerInventoryModalProps> = ({
                 </div>
               </div>
             </div>
-
-            {/* Modal Bottom Actions */}
-            {onClearInventory && (
-              <div className="pt-2 border-t border-hairline flex items-center justify-end">
-                <button
-                  type="button"
-                  onClick={onClearInventory}
-                  className="h-8 px-3 rounded-[4px] bg-danger-soft hover:bg-danger-soft border border-danger/30 text-[12px] font-medium text-danger-fg flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <SlidingText>{t('inventory.clear_inventory_button')}</SlidingText>
-                </button>
-              </div>
-            )}
           </div>
         )}
-      </div>
+      </Dialog>
 
       {/* Hover Tooltip Portaled directly to document.body to prevent parent container layout shifts */}
       {hoveredItem && typeof document !== 'undefined' && createPortal(
@@ -344,6 +329,6 @@ export const PlayerInventoryModal: React.FC<PlayerInventoryModalProps> = ({
         </div>,
         document.body
       )}
-    </div>
+    </>
   );
 };

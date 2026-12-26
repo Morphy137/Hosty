@@ -19,7 +19,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({ updater }) => {
       <div className="bg-surface border border-hairline rounded-[10px] p-4 shadow-xl flex flex-col gap-3">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-[6px] bg-accent/10 dark:bg-accent/15 text-accent-fg flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-[6px] bg-info-soft text-accent-fg flex items-center justify-center shrink-0">
               {updater.downloadComplete ? (
                 <CheckCircle2 className="w-4 h-4 text-success-fg" />
               ) : updater.isDownloading ? (
@@ -41,6 +41,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({ updater }) => {
             <button
               type="button"
               onClick={updater.dismissUpdate}
+              aria-label={t('common.close')}
               className="text-mute hover:text-ink p-1 rounded hover:bg-surface-3 transition cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />

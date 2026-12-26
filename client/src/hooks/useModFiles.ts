@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchModFiles,
   toggleModFile as apiToggleModFile,
@@ -16,6 +16,8 @@ export interface ModFilesState {
   refresh: () => Promise<void>;
 }
 
+const EMPTY_FILES: ModFileInfo[] = [];
+
 export function useModFiles(
   connectionState: SocketConnectionState,
   activeInstanceId: string,
@@ -23,59 +25,106 @@ export function useModFiles(
   /** Changes whenever files are added outside the Mods tab (e.g. bridge install), so the list refetches. */
   refreshKey: string | number = ''
 ): ModFilesState {
-  const [files, setFiles] = useState<ModFileInfo[]>([]);
-  const [filter, setFilter] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-
-  const refresh = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const data = await fetchModFiles();
-      setFiles(data);
-    } catch (err) {
-      onError(err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [onError]);
+  const [filesState, setFilesState] = useState<{ instanceId: string; files: ModFileInfo[] }>({
+    instanceId: activeInstanceId,
+    files: EMPTY_FILES
+  });
+  const [filterState, setFilterState] = useState<{ instanceId: string; value: string }>({
+    instanceId: activeInstanceId,
+    value: ''
+  });
+  const [loadingRequestId, setLoadingRequestId] = useState<number | null>(null);
+  const requestIdRef = useRef(0);
+  const activeInstanceIdRef = useRef(activeInstanceId);
+  const onErrorRef = useRef(onError);
 
   useEffect(() => {
-    if (connectionState !== 'open') return;
-    let ignore = false;
+    activeInstanceIdRef.current = activeInstanceId;
+  }, [activeInstanceId]);
+
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
+
+  const files = filesState.instanceId === activeInstanceId ? filesState.files : EMPTY_FILES;
+  const filter = filterState.instanceId === activeInstanceId ? filterState.value : '';
+  const isLoading = loadingRequestId !== null && filesState.instanceId === activeInstanceId;
+
+  const setFilter = useCallback(
+    (value: string) => {
+      setFilterState({ instanceId: activeInstanceIdRef.current, value });
+    },
+    []
+  );
+
+  const refresh = useCallback(async () => {
+    const requestedInstance = activeInstanceIdRef.current;
+    if (!requestedInstance) {
+      setFilesState({ instanceId: '', files: EMPTY_FILES });
+      setLoadingRequestId(null);
+      return;
+    }
+    const requestId = ++requestIdRef.current;
+    setLoadingRequestId(requestId);
+    try {
+      const data = await fetchModFiles();
+      if (requestId !== requestIdRef.current || activeInstanceIdRef.current !== requestedInstance) return;
+      setFilesState({ instanceId: requestedInstance, files: data });
+    } catch (err) {
+      if (requestId === requestIdRef.current && activeInstanceIdRef.current === requestedInstance) {
+        onErrorRef.current(err);
+      }
+    } finally {
+      if (requestId === requestIdRef.current) setLoadingRequestId(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    const requestId = ++requestIdRef.current;
+    const requestedInstance = activeInstanceId;
+
+    if (connectionState !== 'open' || !activeInstanceId) return;
     fetchModFiles()
       .then((data) => {
-        if (!ignore) setFiles(data);
+        if (requestId !== requestIdRef.current || activeInstanceIdRef.current !== requestedInstance) return;
+        setFilesState({ instanceId: requestedInstance, files: data });
       })
       .catch((err) => {
-        if (!ignore) onError(err);
+        if (requestId === requestIdRef.current && activeInstanceIdRef.current === requestedInstance) {
+          onErrorRef.current(err);
+        }
       });
     return () => {
-      ignore = true;
+      if (requestId === requestIdRef.current) requestIdRef.current += 1;
     };
-  }, [connectionState, activeInstanceId, onError, refreshKey]);
+  }, [connectionState, activeInstanceId, refreshKey]);
 
   const toggleMod = useCallback(
     async (filename: string) => {
+      const requestedInstance = activeInstanceIdRef.current;
+      if (!requestedInstance) return;
       try {
         await apiToggleModFile(filename);
-        await refresh();
+        if (activeInstanceIdRef.current === requestedInstance) await refresh();
       } catch (err) {
-        onError(err);
+        if (activeInstanceIdRef.current === requestedInstance) onErrorRef.current(err);
       }
     },
-    [onError, refresh]
+    [refresh]
   );
 
   const deleteMod = useCallback(
     async (filename: string) => {
+      const requestedInstance = activeInstanceIdRef.current;
+      if (!requestedInstance) return;
       try {
         await apiDeleteModFile(filename);
-        await refresh();
+        if (activeInstanceIdRef.current === requestedInstance) await refresh();
       } catch (err) {
-        onError(err);
+        if (activeInstanceIdRef.current === requestedInstance) onErrorRef.current(err);
       }
     },
-    [onError, refresh]
+    [refresh]
   );
 
   return { files, filter, setFilter, isLoading, toggleMod, deleteMod, refresh };

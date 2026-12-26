@@ -88,6 +88,16 @@ function findHardcodedStrings(source: string): string[] {
     if (isTranslatable(match[1])) findings.push(match[1].trim());
   }
 
+  // JSX text immediately following an expression on the same line, e.g. `{count} online</span>`
+  const afterExpr = /}[ \t]+([A-Za-z][A-Za-z0-9 ,.'!?-]*?)[ \t]*</g;
+  for (let match = afterExpr.exec(code); match; match = afterExpr.exec(code)) {
+    const candidate = match[1].trim();
+    if (/^(catch|else|finally|return|from|import|export|interface|type|const|let|var|break|continue|case|default)\b/.test(candidate)) {
+      continue;
+    }
+    if (isTranslatable(candidate)) findings.push(candidate);
+  }
+
   for (const attribute of ATTRIBUTES) {
     const pattern = new RegExp(`\\b${attribute}="([^"{}]+)"`, 'g');
     for (let match = pattern.exec(code); match; match = pattern.exec(code)) {

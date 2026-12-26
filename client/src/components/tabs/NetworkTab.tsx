@@ -5,6 +5,7 @@ import { fetchNetworkInfo, openFirewall } from '../../api/daemonApi';
 import type { NetworkInfo } from '../../types/daemon';
 import { useCachedResource } from '../../hooks/useCachedResource';
 import { Button } from '../ui/Button';
+import { Dialog } from '../ui/Dialog';
 import { Skeleton } from '../ui/Skeleton';
 import { useToast } from '../ui/toastContext';
 
@@ -23,6 +24,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({ instanceId, port }) => {
   const network = useCachedResource<NetworkInfo>('network', fetchNetworkInfo);
   const info = network.data ?? (network.error ? EMPTY_NETWORK : null);
   const [isBusy, setIsBusy] = useState(false);
+  const [confirmFirewall, setConfirmFirewall] = useState(false);
 
   const copy = (value: string) => void navigator.clipboard.writeText(value).catch(() => undefined);
 
@@ -82,11 +84,36 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({ instanceId, port }) => {
           variant="secondary"
           loading={isBusy}
           leadingIcon={<ShieldCheck className="h-3.5 w-3.5" />}
-          onClick={() => window.confirm(t('network.firewall_confirm', { port })) && void openPort()}
+          onClick={() => setConfirmFirewall(true)}
         >
           {t('network.firewall_button', { port })}
         </Button>
       </div>
+
+      <Dialog
+        open={confirmFirewall}
+        onOpenChange={(open) => !open && setConfirmFirewall(false)}
+        size="sm"
+        title={t('network.firewall_confirm_title', { port })}
+        description={t('network.firewall_confirm', { port })}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmFirewall(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={isBusy}
+              onClick={() => {
+                setConfirmFirewall(false);
+                void openPort();
+              }}
+            >
+              {t('network.firewall_button', { port })}
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 };

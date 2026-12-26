@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -20,14 +19,15 @@ vi.mock('../src/api/daemonApi', async () => {
       nodeVersion: 'v22',
       totalMemMb: 16384
     }),
-    fetchLoaderVersions: vi.fn().mockResolvedValue(['1.21.1', '1.20.4']),
-    inspectServerJar: vi.fn(),
+    fetchInstallerVersions: vi.fn().mockResolvedValue(['1.21.1', '1.20.4']),
+    fetchInstallerBuilds: vi.fn().mockResolvedValue([]),
+    inspectServerFile: vi.fn(),
     inspectFolder: vi.fn().mockResolvedValue({
       path: 'C:/servers/old',
       suggestedName: 'old',
       gameId: 'minecraft',
-      loader: 'paper',
-      mcVersion: '1.21.1',
+      variant: 'paper',
+      gameVersion: '1.21.1',
       port: 25570,
       motd: 'Old server',
       maxPlayers: 8
@@ -57,7 +57,6 @@ const baseGame: GameDriverSummary = {
   capabilities: { players: true, mods: true, configEditor: true, bridge: true },
   configFiles: [{ path: 'server.properties', format: 'properties' }],
   configSync: { file: 'server.properties', format: 'properties', map: { port: 'server-port', motd: 'motd', maxPlayers: 'max-players' } },
-  source: 'builtin',
   hasLogo: false
 };
 
@@ -81,18 +80,18 @@ const zomboid: GameDriverSummary = {
   provision: { type: 'steamcmd', appId: 380870 }
 };
 
-const hytale: GameDriverSummary = { ...baseGame, id: 'hytale', name: 'Hytale', status: 'coming_soon', setupSchema: [] };
+const upcomingGame: GameDriverSummary = { ...baseGame, id: 'upcoming-game', name: 'Upcoming Game', status: 'coming_soon', setupSchema: [] };
 
 function makeActions(): WizardActions {
   return {
     install: vi.fn().mockResolvedValue(undefined),
-    uploadJar: vi.fn().mockResolvedValue(undefined),
+    uploadServerFile: vi.fn().mockResolvedValue(undefined),
     createInstance: vi.fn().mockResolvedValue('zomboid-server'),
     importInstance: vi.fn().mockResolvedValue('old')
   };
 }
 
-function renderWizard(actions: WizardActions, origin: 'create' | 'import' = 'create') {
+function renderWizard(actions: WizardActions, origin: 'create' | 'import' = 'create', games: GameDriverSummary[] = [baseGame, zomboid, upcomingGame]) {
   const onFinish = vi.fn();
   render(
     <TooltipProvider>
@@ -101,7 +100,7 @@ function renderWizard(actions: WizardActions, origin: 'create' | 'import' = 'cre
           isOpen
           initialOrigin={origin}
           onClose={vi.fn()}
-          games={[baseGame, zomboid, hytale]}
+          games={games}
           instances={[]}
           actions={actions}
           provisionLogs={[]}
@@ -130,13 +129,23 @@ describe('CreateServerWizard', () => {
 
   afterEach(() => cleanup());
 
-  it('keeps Continue disabled on a game that is not available yet', async () => {
+  it('keeps Continue disabled when only a coming_soon game exists', async () => {
+    const user = userEvent.setup();
+    renderWizard(makeActions(), 'create', [upcomingGame]);
+
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    const upcomingButton = await screen.findByRole('button', { name: /Upcoming Game/ });
+    expect(upcomingButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  });
+
+  it('disables coming_soon games while keeping available ones selectable', async () => {
     const user = userEvent.setup();
     renderWizard(makeActions());
 
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    const hytaleButton = await screen.findByRole('button', { name: /Hytale/ });
-    expect(hytaleButton).toBeDisabled();
+    const upcomingButton = await screen.findByRole('button', { name: /Upcoming Game/ });
+    expect(upcomingButton).toBeDisabled();
     expect(screen.getByRole('button', { name: /Minecraft: Java Edition/ })).toBeEnabled();
   });
 
@@ -180,7 +189,7 @@ describe('CreateServerWizard', () => {
     await user.type(input, 'C:/servers/old');
     await user.tab();
 
-    expect(await within(dialog).findByText(/Detected: minecraft/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Detected: minecraft · paper · 1\.21\.1/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
     await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
     await user.click(within(dialog).getByRole('button', { name: 'Import Server' }));

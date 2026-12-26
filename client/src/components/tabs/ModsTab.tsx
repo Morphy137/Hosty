@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, Check, FileText, Folder, FolderOpen, Save, Search } from 'lucide-react';
 import type { ConfigEntry, ConfigValue, ModConfigFormat } from '../../types/daemon';
@@ -118,14 +118,26 @@ export const ModsTab: React.FC<ModsTabProps> = ({
   const { t } = useTranslation();
   const [isSavedFeedback, setIsSavedFeedback] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [openFolders, setOpenFolders] = useState<Set<string>>(new Set());
+  const [folderState, setFolderState] = useState<{ file: string; open: Set<string> }>({
+    file: '',
+    open: new Set()
+  });
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    },
+    []
+  );
 
   // Opening a config (for example from a mod's row) reveals the folders that hold it.
-  const [revealedFile, setRevealedFile] = useState('');
-  if (revealedFile !== selectedFile) {
-    setRevealedFile(selectedFile);
-    if (selectedFile) setOpenFolders((previous) => new Set([...previous, ...ancestorFolders(selectedFile)]));
-  }
+  const openFolders = useMemo(() => {
+    if (folderState.file === selectedFile || !selectedFile) return folderState.open;
+    const next = new Set(folderState.open);
+    for (const folder of ancestorFolders(selectedFile)) next.add(folder);
+    return next;
+  }, [folderState, selectedFile]);
 
   const isSearching = fileFilter.trim() !== '';
   const visibleFiles = useMemo(() => filterConfigPaths(files, fileFilter), [files, fileFilter]);
@@ -137,10 +149,14 @@ export const ModsTab: React.FC<ModsTabProps> = ({
   );
 
   const toggleFolder = (folderPath: string) => {
-    setOpenFolders((previous) => {
-      const next = new Set(previous);
+    setFolderState((previous) => {
+      const base =
+        previous.file === selectedFile || !selectedFile
+          ? previous.open
+          : new Set([...previous.open, ...ancestorFolders(selectedFile)]);
+      const next = new Set(base);
       if (!next.delete(folderPath)) next.add(folderPath);
-      return next;
+      return { file: selectedFile, open: next };
     });
   };
 
@@ -149,7 +165,14 @@ export const ModsTab: React.FC<ModsTabProps> = ({
     try {
       await onSave();
       setIsSavedFeedback(true);
-      setTimeout(() => setIsSavedFeedback(false), 2000);
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null;
+        setIsSavedFeedback(false);
+      }, 2000);
+    } catch {
+      // Parent handles reporting save errors.
+      setIsSavedFeedback(false);
     } finally {
       setIsSaving(false);
     }

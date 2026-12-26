@@ -110,6 +110,26 @@ describe('inventory inspection', () => {
     expect(recovered).toMatchObject({ inventory, inventoryError: null });
   });
 
+  it('batches console lines and advances logStartIndex when dropping old lines', () => {
+    const capped = { ...INITIAL_DAEMON_SOCKET_STATE, consoleLimit: 3 };
+    const first = daemonSocketReducer(capped, { kind: 'appendConsoleBatch', lines: ['a', 'b', 'c'] });
+    expect(first.logs).toEqual(['a', 'b', 'c']);
+    expect(first.logStartIndex).toBe(0);
+
+    const second = daemonSocketReducer(first, { kind: 'appendConsoleBatch', lines: ['d', 'e'] });
+    expect(second.logs).toEqual(['c', 'd', 'e']);
+    expect(second.logStartIndex).toBe(2);
+    // Key for line 'c' stays 2 in both states.
+    expect(first.logStartIndex + first.logs.indexOf('c')).toBe(second.logStartIndex + second.logs.indexOf('c'));
+  });
+
+  it('merges fetched console history ahead of live lines received during fetch', () => {
+    const live = daemonSocketReducer(INITIAL_DAEMON_SOCKET_STATE, { kind: 'appendConsoleBatch', lines: ['live-1'] });
+    const merged = daemonSocketReducer(live, { kind: 'mergeConsoleBuffer', lines: ['hist-1', 'hist-2'], status: 'ONLINE' });
+    expect(merged.logs).toEqual(['hist-1', 'hist-2', 'live-1']);
+    expect(merged.status).toBe('ONLINE');
+  });
+
   it('accepts the new message type from the socket', () => {
     const raw = JSON.stringify({ type: 'INVENTORY_ERROR', payload: { username: 'Steve', message: '' } });
     expect(parseDaemonMessage(raw)).toMatchObject({ type: 'INVENTORY_ERROR' });

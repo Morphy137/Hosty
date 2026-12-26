@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Cpu,
@@ -27,6 +27,7 @@ import { AnimatedNumber } from '../motion/AnimatedNumber';
 import { Sparkline } from '../common/Sparkline';
 import type { MetricsHistory } from '../../hooks/useMetricsHistory';
 import { ConsolePanel } from '../console/ConsolePanel';
+import { useToast } from '../ui/toastContext';
 import { usePreferences } from '../../settings/preferencesContext';
 import { resolveQuickCommands } from '../../utils/quickCommands';
 
@@ -34,6 +35,7 @@ interface OverviewTabProps {
   metrics: Metrics;
   players: PlayerState[];
   logs: string[];
+  logStartIndex?: number;
   instance: InstanceInfo | null;
   status: ServerStatus;
   onSendCommand: (command: string) => void;
@@ -51,6 +53,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   metrics,
   players,
   logs,
+  logStartIndex = 0,
   instance,
   status,
   onSendCommand,
@@ -63,8 +66,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   game
 }) => {
   const { t } = useTranslation();
+  const { toast } = useToast();
   const [playerSearch, setPlayerSearch] = useState('');
   const [copiedIp, setCopiedIp] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    []
+  );
 
   const ramPercent = calculateRamPercent(metrics.ramMb, metrics.maxRamMb);
   const gameName = game?.name;
@@ -88,9 +100,19 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   );
 
   const handleCopyIp = () => {
-    navigator.clipboard.writeText(serverAddress);
-    setCopiedIp(true);
-    setTimeout(() => setCopiedIp(false), 1500);
+    void navigator.clipboard
+      ?.writeText(serverAddress)
+      .then(() => {
+        setCopiedIp(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedIp(false);
+        }, 1500);
+      })
+      .catch(() => {
+        toast({ title: t('server_header.copy_failed'), variant: 'error' });
+      });
   };
 
   return (
@@ -322,7 +344,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
           <div className="mt-3 flex items-center gap-1.5 text-[12px] text-body">
             <span>{t('overview.controls.address')}:</span>
-            <span className="font-mono text-ink">localhost:{serverPort}</span>
+            <span className="font-mono text-ink">{serverAddress}</span>
           </div>
         </div>
       </div>
@@ -339,7 +361,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </h2>
             </div>
             <span className="font-mono text-[12px] text-mute">
-              {players.length} online
+              {t('overview.players_count_online', { count: players.length })}
             </span>
           </div>
 
@@ -398,6 +420,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           key={instance?.id ?? ''}
           className="col-span-7"
           logs={logs}
+          logStartIndex={logStartIndex}
           instanceId={instance?.id ?? ''}
           quickCommands={quickCommands}
           onSendCommand={onSendCommand}

@@ -102,12 +102,14 @@ describe('daemonApi utilities', () => {
     globalThis.fetch = origFetch;
   });
 
-  it('fetchInstallerVersions returns an empty list when the daemon cannot be reached', async () => {
+  it('fetchInstallerVersions propagates errors when the daemon cannot be reached', async () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = vi.fn().mockRejectedValue(new Error('Network failure'));
 
     const { fetchInstallerVersions } = await import('../src/api/daemonApi');
-    await expect(fetchInstallerVersions('minecraft', 'fabric')).resolves.toEqual([]);
+    await expect(fetchInstallerVersions('minecraft', 'fabric')).rejects.toMatchObject({
+      code: 'NETWORK_ERROR'
+    });
 
     globalThis.fetch = origFetch;
   });

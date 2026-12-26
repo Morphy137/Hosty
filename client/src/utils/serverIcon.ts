@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import type { GameDriverSummary } from '../types/daemon';
 
 /** Size used when the game has no icon of its own (only shown inside Hosty). */
@@ -30,7 +31,7 @@ export function resizeToServerIcon(source: Blob | string, size: number = APP_ICO
       canvas.height = size;
       const context = canvas.getContext('2d');
       if (!context) {
-        reject(new Error('Canvas is not available'));
+        reject(new Error(i18n.t('errors.canvas_unavailable')));
         return;
       }
       context.imageSmoothingQuality = 'high';
@@ -40,7 +41,7 @@ export function resizeToServerIcon(source: Blob | string, size: number = APP_ICO
 
     image.onerror = () => {
       release();
-      reject(new Error('The selected file is not a valid image'));
+      reject(new Error(i18n.t('errors.invalid_image')));
     };
 
     image.src = url;

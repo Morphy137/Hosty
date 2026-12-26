@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ConfigEntry, ConfigValue } from '../../types/daemon';
+import { Switch } from '../ui/Switch';
 
 interface ConfigEntryRowProps {
   entry: ConfigEntry;
@@ -30,24 +31,17 @@ export const ConfigEntryRow: React.FC<ConfigEntryRowProps> = ({ entry, index, on
             <span className="font-mono text-[12px] text-mute">
               {entry.value ? 'true' : 'false'}
             </span>
-            <button
-              type="button"
-              onClick={() => onUpdate(entry.key, !entry.value)}
-              className={`w-9 h-5 rounded-full transition p-0.5 cursor-pointer ${
-                entry.value ? 'bg-ink' : 'bg-hairline'
-              }`}
-            >
-              <div
-                className={`w-4 h-4 rounded-full transition-transform ${
-                  entry.value ? 'bg-surface translate-x-4' : 'bg-surface translate-x-0'
-                }`}
-              />
-            </button>
+            <Switch
+              checked={Boolean(entry.value)}
+              onCheckedChange={(next) => onUpdate(entry.key, next)}
+              ariaLabel={entry.key}
+            />
           </div>
         ) : (
           <input
             type={entry.type === 'number' ? 'number' : 'text'}
             value={String(entry.value)}
+            aria-label={entry.key}
             onChange={(e) =>
               onUpdate(entry.key, entry.type === 'number' ? Number(e.target.value) : e.target.value)
             }

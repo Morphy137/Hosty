@@ -12,6 +12,8 @@ interface ConsolePanelProps {
   logs: string[];
   /** Server whose command history the arrow keys browse. */
   instanceId: string;
+  /** Monotonic offset of `logs[0]` for stable line keys. */
+  logStartIndex?: number;
   quickCommands: QuickCommand[];
   onSendCommand: (command: string) => void;
   onClear?: () => void;
@@ -22,6 +24,7 @@ interface ConsolePanelProps {
 export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   logs,
   instanceId,
+  logStartIndex = 0,
   quickCommands,
   onSendCommand,
   onClear,
@@ -104,7 +107,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
         </div>
       </div>
 
-      <ConsoleOutput lines={logs} emptyText={t('overview.console_ready')} />
+      <ConsoleOutput lines={logs} instanceId={instanceId} lineOffset={logStartIndex} emptyText={t('overview.console_ready')} />
 
       <form onSubmit={handleSubmit} className="flex items-center gap-2 border-t border-console-border p-2.5">
         <ChevronRight className="ml-1 h-4 w-4 text-console-mute" />

@@ -29,7 +29,9 @@ export function useModConfigs(
   connectionState: SocketConnectionState,
   onError: (error: unknown) => void,
   /** Changes when the viewed server or its installed add-ons change, so the list refetches. */
-  refreshKey: string | number = ''
+  refreshKey: string | number = '',
+  /** Currently active server id; changing it immediately resets displayed configs. */
+  activeInstanceId?: string
 ): ModConfigsState {
   const [files, setFiles] = useState<string[]>([]);
   const [selectedFile, setSelectedFile] = useState('');
@@ -40,23 +42,40 @@ export function useModConfigs(
   const [filter, setFilter] = useState('');
   const [fileFilter, setFileFilter] = useState('');
   const latestRequestIdRef = useRef(0);
+  const listRequestIdRef = useRef(0);
+  const instanceKey = activeInstanceId ?? String(refreshKey).split(':')[0];
+  const activeInstanceRef = useRef(instanceKey);
+  const prevInstanceRef = useRef(instanceKey);
+
+  useEffect(() => {
+    activeInstanceRef.current = instanceKey;
+  }, [instanceKey]);
 
   const editorMode: ModConfigEditorMode = format === 'text' ? 'text' : preferredMode;
 
+  const clearSelection = useCallback(() => {
+    latestRequestIdRef.current += 1;
+    setSelectedFile('');
+    setFormat('text');
+    setEntries([]);
+    setContent('');
+  }, []);
+
   const loadFile = useCallback(
     (filePath: string) => {
+      const requestedInstance = activeInstanceRef.current;
       latestRequestIdRef.current += 1;
       const requestId = latestRequestIdRef.current;
       setSelectedFile(filePath);
       return fetchModConfig(filePath)
         .then((file) => {
-          if (requestId !== latestRequestIdRef.current) return;
+          if (requestId !== latestRequestIdRef.current || activeInstanceRef.current !== requestedInstance) return;
           setFormat(file.format);
           setEntries(file.entries);
           setContent(file.content);
         })
         .catch((error: unknown) => {
-          if (requestId === latestRequestIdRef.current) onError(error);
+          if (requestId === latestRequestIdRef.current && activeInstanceRef.current === requestedInstance) onError(error);
         });
     },
     [onError]
@@ -71,21 +90,36 @@ export function useModConfigs(
   );
 
   useEffect(() => {
+    const switchedInstance = prevInstanceRef.current !== instanceKey;
+    prevInstanceRef.current = instanceKey;
+    const listRequestId = ++listRequestIdRef.current;
+    const requestedInstance = instanceKey;
+
+    if (switchedInstance) {
+      setFiles([]);
+      setFilter('');
+      setFileFilter('');
+      clearSelection();
+    }
+
     if (connectionState !== 'open') return;
-    let ignore = false;
     fetchModConfigFiles()
       .then((loadedFiles) => {
-        if (ignore) return;
+        if (listRequestId !== listRequestIdRef.current || activeInstanceRef.current !== requestedInstance) return;
         setFiles(loadedFiles);
-        if (loadedFiles.length > 0) selectFile(loadedFiles[0]);
+        if (loadedFiles.length > 0) {
+          selectFile(loadedFiles[0]);
+        } else {
+          clearSelection();
+        }
       })
       .catch((error: unknown) => {
-        if (!ignore) onError(error);
+        if (listRequestId === listRequestIdRef.current && activeInstanceRef.current === requestedInstance) onError(error);
       });
     return () => {
-      ignore = true;
+      if (listRequestId === listRequestIdRef.current) listRequestIdRef.current += 1;
     };
-  }, [connectionState, onError, selectFile, refreshKey]);
+  }, [connectionState, instanceKey, onError, selectFile, clearSelection, refreshKey]);
 
   /** Switching views reloads the file, so both views always start from what is on disk. */
   const setEditorMode = useCallback(
@@ -101,16 +135,18 @@ export function useModConfigs(
   }, []);
 
   const save = useCallback(async () => {
+    const requestedInstance = activeInstanceRef.current;
     if (!selectedFile) return;
     try {
       if (editorMode === 'text') {
         await saveModConfigText(selectedFile, content);
-        await loadFile(selectedFile);
+        if (activeInstanceRef.current === requestedInstance) await loadFile(selectedFile);
       } else {
         await saveModConfig(selectedFile, entries);
       }
     } catch (error) {
-      onError(error);
+      if (activeInstanceRef.current === requestedInstance) onError(error);
+      throw error;
     }
   }, [selectedFile, editorMode, content, entries, loadFile, onError]);
 

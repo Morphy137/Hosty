@@ -53,7 +53,7 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
   }, [onChanged]);
 
   const run = useCallback(
-    async (operation: () => Promise<{ gamesDir?: string; packs: GamePackInfo[] }>, notify: boolean) => {
+    async (operation: () => Promise<{ gamesDir?: string; packs: GamePackInfo[] }>, notify: boolean): Promise<boolean> => {
       setIsBusy(true);
       setError(null);
       try {
@@ -64,8 +64,10 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
           onChangedRef.current();
           setCatalogRefresh((value) => value + 1);
         }
+        return true;
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
+        return false;
       } finally {
         setIsBusy(false);
         setHasLoaded(true);
@@ -126,8 +128,7 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
     >
       <div className="space-y-4">
         <Tabs items={tabItems} value={tab} onValueChange={setTab} />
-        {tab === 'installed' ? (
-          <div className="space-y-4">
+        <div className={tab === 'installed' ? 'space-y-4' : 'hidden'}>
           <div className="flex items-center gap-2">
             <Input
               value={installPath}
@@ -139,9 +140,13 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
               <Button
                 variant="secondary"
                 onClick={async () => {
-                  const { open: openDialog } = await import('@tauri-apps/plugin-dialog');
-                  const selected = await openDialog({ directory: true, multiple: false, title: t('packs.install_title') });
-                  if (typeof selected === 'string') setInstallPath(selected);
+                  try {
+                    const { open: openDialog } = await import('@tauri-apps/plugin-dialog');
+                    const selected = await openDialog({ directory: true, multiple: false, title: t('packs.install_title') });
+                    if (typeof selected === 'string') setInstallPath(selected);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err));
+                  }
                 }}
               >
                 {t('import_server.browse')}
@@ -153,7 +158,9 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
               loading={isBusy}
               leadingIcon={<FolderInput className="h-3.5 w-3.5" />}
               onClick={() =>
-                void run(() => installGamePack(installPath.trim()), true).then(() => setInstallPath(''))
+                void run(() => installGamePack(installPath.trim()), true).then((ok) => {
+                  if (ok) setInstallPath('');
+                })
               }
             >
               {t('packs.install_button')}
@@ -173,7 +180,9 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
               loading={isBusy}
               leadingIcon={<Plus className="h-3.5 w-3.5" />}
               onClick={() =>
-                void run(() => createGamePackFromTemplate(templateId.trim()), true).then(() => setTemplateId(''))
+                void run(() => createGamePackFromTemplate(templateId.trim()), true).then((ok) => {
+                  if (ok) setTemplateId('');
+                })
               }
             >
               {t('packs.template_button')}
@@ -210,8 +219,8 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
               />
             ))}
           </ul>
-          </div>
-        ) : (
+        </div>
+        <div className={tab === 'catalog' ? '' : 'hidden'}>
           <CatalogPacks
             refreshKey={catalogRefresh}
             onInstalled={(installed) => {
@@ -219,7 +228,7 @@ export const GamePacksDialog: React.FC<GamePacksDialogProps> = ({ open, onClose,
               onChangedRef.current();
             }}
           />
-        )}
+        </div>
       </div>
     </Dialog>
   );

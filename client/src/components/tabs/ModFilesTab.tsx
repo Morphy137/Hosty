@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Search, Package, Trash2, Sliders, CheckCircle2, XCircle, Download } from 'lucide-react';
 import type { ModFileInfo } from '../../types/daemon';
 import { DEFAULT_MOD_SORT, isModSort, MOD_SORTS, sortModFiles, type ModSort } from '../../utils/modSort';
+import { Button } from '../ui/Button';
+import { Dialog } from '../ui/Dialog';
 import { Select } from '../ui/Select';
 
 const SORT_STORAGE_KEY = 'hosty.modSort';
@@ -38,6 +40,7 @@ export const ModFilesTab: React.FC<ModFilesTabProps> = ({
 }) => {
   const { t, i18n } = useTranslation();
   const [sort, setSort] = useState<ModSort>(readStoredSort);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   const changeSort = (value: string) => {
     if (!isModSort(value)) return;
@@ -67,9 +70,7 @@ export const ModFilesTab: React.FC<ModFilesTabProps> = ({
   const disabledCount = files.length - activeCount;
 
   const handleDelete = (filename: string) => {
-    if (window.confirm(t('mod_files.delete_confirm', { filename }))) {
-      onDeleteMod(filename);
-    }
+    setPendingDelete(filename);
   };
 
   return (
@@ -196,7 +197,7 @@ export const ModFilesTab: React.FC<ModFilesTabProps> = ({
                     onClick={() => onToggleMod(mod.filename)}
                     className={`h-6 px-2.5 rounded-full text-[11px] font-mono uppercase font-medium flex items-center gap-1.5 transition cursor-pointer ${
                       mod.enabled
-                        ? 'bg-accent/10 dark:bg-accent/20 text-accent-fg hover:bg-accent/20 dark:hover:bg-accent/30'
+                        ? 'bg-info-soft text-accent-fg hover:opacity-85'
                         : 'bg-surface-3 text-mute hover:bg-hairline'
                     }`}
                   >
@@ -224,8 +225,9 @@ export const ModFilesTab: React.FC<ModFilesTabProps> = ({
                   <button
                     type="button"
                     onClick={() => handleDelete(mod.filename)}
-                    className="p-1.5 rounded hover:bg-danger-soft/40 dark:hover:bg-danger-soft/50 text-danger-fg transition cursor-pointer"
+                    className="p-1.5 rounded hover:bg-danger-soft text-danger-fg transition cursor-pointer"
                     title={t('mod_files.delete')}
+                    aria-label={t('mod_files.delete')}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -235,6 +237,30 @@ export const ModFilesTab: React.FC<ModFilesTabProps> = ({
           )}
         </div>
       </div>
+
+      <Dialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => !open && setPendingDelete(null)}
+        size="sm"
+        title={t('mod_files.delete_confirm_title')}
+        description={pendingDelete ? t('mod_files.delete_confirm', { filename: pendingDelete }) : undefined}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPendingDelete(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (pendingDelete) void onDeleteMod(pendingDelete);
+                setPendingDelete(null);
+              }}
+            >
+              {t('mod_files.delete')}
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 };

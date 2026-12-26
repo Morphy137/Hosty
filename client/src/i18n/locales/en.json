@@ -57,11 +57,14 @@
     "console": {
       "placeholder": "Type a console command...",
       "send": "Send",
-      "clear": "Clear console"
+      "clear": "Clear console",
+      "copied": "Copied to clipboard",
+      "copy_failed": "Could not copy to clipboard"
     },
     "copy_ip_title": "Click to copy IP",
     "console_source": "stdout",
     "console_ready": "Ready. Awaiting process output stream...",
+    "players_count_online": "{{count}} online",
     "no_motd": "No description for this server",
     "bridge_badge_hint": "The Telemetry Bridge is connected and streaming live data."
   },
@@ -172,7 +175,8 @@
     "force_save_hint": "Sends the game's save command first so no progress is lost.",
     "auto_restart_hint": "If the server closes unexpectedly, Hosty starts it again (up to 5 attempts).",
     "scheduled_restart_hint": "Restarts the server every N hours while it runs, warning players first. 0 turns it off.",
-    "backups_kept_hint": "Older backups are deleted automatically when a new one exceeds this number."
+    "backups_kept_hint": "Older backups are deleted automatically when a new one exceeds this number.",
+    "save_failed": "Could not save server settings"
   },
   "mod_files": {
     "total_mods": "Total Mods",
@@ -185,6 +189,7 @@
     "open_config": "Open Configuration",
     "delete": "Delete Mod",
     "delete_confirm": "Are you sure you want to delete {{filename}}?",
+    "delete_confirm_title": "Delete mod?",
     "directory_hint": "/mods directory",
     "headers": {
       "index": "#",
@@ -327,6 +332,10 @@
     "UPSTREAM_ERROR": "Failed to contact download servers. Check your internet connection.",
     "NETWORK_ERROR": "Cannot reach the Hosty daemon. Ensure the daemon is running on port 4000.",
     "UNKNOWN": "An unexpected error occurred.",
+    "canvas_unavailable": "Canvas is not available",
+    "invalid_image": "The selected file is not a valid image",
+    "install_cancelled": "Installation cancelled.",
+    "install_failed": "Installation failed",
     "dismiss": "Dismiss"
   },
   "environment": {
@@ -466,7 +475,12 @@
     "bridge_later": "You can also install or check it later from Edit server > Telemetry Bridge.",
     "warn_bridge": "The server was created, but the Telemetry Bridge could not be installed. You can retry from Edit server.",
     "build_label": "{{loader}} build",
-    "build_latest": "Latest ({{build}})"
+    "build_latest": "Latest ({{build}})",
+    "version_load_error": "Could not load versions.",
+    "retry": "Retry",
+    "provision_download": "Download",
+    "provision_steamcmd": "SteamCMD",
+    "provision_steamcmd_branch": "SteamCMD ({{branch}})"
   },
   "config": {
     "no_files": "This game has no editable configuration files.",
@@ -520,7 +534,13 @@
     "catalog_empty": "The catalog has no packs yet.",
     "install_catalog": "Install",
     "update": "Update",
-    "up_to_date": "Installed"
+    "up_to_date": "Installed",
+    "search_placeholder": "Search catalog...",
+    "filter_category": "Filter by category",
+    "filter_all_categories": "All categories",
+    "catalog_no_matches": "No packs match your search.",
+    "uninstall_confirm_title": "Uninstall {{name}}?",
+    "uninstall_confirm_description": "This removes the game pack from your games folder. Existing server data is not deleted."
   },
   "mod_catalog": {
     "title": "Find mods",
@@ -585,6 +605,10 @@
     "version_title": "Server version",
     "version_hint": "Switch loader or version. A backup is created first.",
     "version_confirm": "Update the server version? A backup is created first.",
+    "version_confirm_title": "Change server version?",
+    "restore_confirm_title": "Restore backup?",
+    "select_variant": "Server variant",
+    "select_version": "Server version",
     "version_update": "Update",
     "version_started": "Update started"
   },
@@ -599,6 +623,7 @@
     "forwarding_hint": "Forward port {{port}} (TCP and UDP) on your router to this computer, and allow it in the firewall.",
     "firewall_button": "Allow port {{port}} in the firewall",
     "firewall_confirm": "Create inbound firewall rules for port {{port}}? Needs administrator rights.",
+    "firewall_confirm_title": "Allow port {{port}}?",
     "firewall_done": "Firewall rules added for port {{port}}"
   },
   "settings": {

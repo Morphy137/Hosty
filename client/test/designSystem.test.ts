@@ -56,7 +56,6 @@ describe('capability-driven tabs', () => {
     setupSchema: [],
     capabilities: { players: true, mods: true, configEditor: true, bridge: false },
     configFiles: [{ path: 'server.properties', format: 'properties' }],
-    source: 'builtin',
     hasLogo: false
   };
 

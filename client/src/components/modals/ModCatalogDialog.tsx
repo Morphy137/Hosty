@@ -64,7 +64,7 @@ export const ModCatalogDialog: React.FC<ModCatalogDialogProps> = ({
   const [sourceId, setSourceId] = useState(sources[0]?.id ?? '');
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<CatalogFilters>(DEFAULT_FILTERS);
-  const [facets, setFacets] = useState<FacetsState | null>(null);
+  const [facetsState, setFacetsState] = useState<{ key: string; value: FacetsState } | null>(null);
   const [hits, setHits] = useState<ModSearchHit[]>([]);
   const [total, setTotal] = useState(0);
   const [isSearching, setIsSearching] = useState(false);
@@ -74,7 +74,27 @@ export const ModCatalogDialog: React.FC<ModCatalogDialogProps> = ({
   const [versions, setVersions] = useState<Record<string, ModVersionInfo[] | 'loading' | 'error'>>({});
 
   const source = sources.find((candidate) => candidate.id === sourceId) ?? sources[0];
+  const facetsKey = `${instanceId}:${source?.id ?? ''}`;
+  const facets = facetsState?.key === facetsKey ? facetsState.value : null;
   const latestRequest = useRef(0);
+  const versionRequestRef = useRef<Record<string, number>>({});
+  const mountedRef = useRef(true);
+  const filtersKey = useMemo(
+    () => `${instanceId}:${source?.id ?? ''}:${JSON.stringify(filters)}`,
+    [instanceId, source?.id, filters]
+  );
+  const filtersKeyRef = useRef(filtersKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    filtersKeyRef.current = filtersKey;
+  }, [filtersKey]);
 
   // Filters (sort, categories...) depend on the catalog, loaded once per source.
   useEffect(() => {
@@ -82,7 +102,7 @@ export const ModCatalogDialog: React.FC<ModCatalogDialogProps> = ({
     let ignore = false;
     fetchCatalogFacets(instanceId, source.id)
       .then((result) => {
-        if (!ignore) setFacets(result);
+        if (!ignore) setFacetsState({ key: `${instanceId}:${source.id}`, value: result });
       })
       .catch(() => {
         // Filters are optional: searching still works without them.
@@ -149,11 +169,28 @@ export const ModCatalogDialog: React.FC<ModCatalogDialogProps> = ({
     }
     setExpanded(hit.projectId);
     if (!source || Array.isArray(versions[hit.projectId])) return;
+    const requestId = (versionRequestRef.current[hit.projectId] ?? 0) + 1;
+    versionRequestRef.current[hit.projectId] = requestId;
+    const requestedKey = filtersKeyRef.current;
     setVersions((current) => ({ ...current, [hit.projectId]: 'loading' }));
     try {
       const result = await fetchCatalogVersions(instanceId, source.id, hit.projectId, filters);
+      if (
+        !mountedRef.current ||
+        versionRequestRef.current[hit.projectId] !== requestId ||
+        filtersKeyRef.current !== requestedKey
+      ) {
+        return;
+      }
       setVersions((current) => ({ ...current, [hit.projectId]: result }));
     } catch {
+      if (
+        !mountedRef.current ||
+        versionRequestRef.current[hit.projectId] !== requestId ||
+        filtersKeyRef.current !== requestedKey
+      ) {
+        return;
+      }
       setVersions((current) => ({ ...current, [hit.projectId]: 'error' }));
     }
   };
@@ -164,6 +201,7 @@ export const ModCatalogDialog: React.FC<ModCatalogDialogProps> = ({
     setInstalling(key);
     try {
       const result = await installCatalogMod(instanceId, source.id, hit.projectId, version?.id);
+      if (!mountedRef.current) return;
       toast({
         title: t('mod_catalog.installed', { name: hit.title }),
         description: result.restartRequired ? t('mod_catalog.restart_required') : result.filename,
@@ -171,6 +209,7 @@ export const ModCatalogDialog: React.FC<ModCatalogDialogProps> = ({
       });
       onInstalled();
     } catch (err) {
+      if (!mountedRef.current) return;
       const payload = toErrorPayload(err);
       toast({
         title: t('mod_catalog.install_failed', { name: hit.title }),
@@ -178,7 +217,7 @@ export const ModCatalogDialog: React.FC<ModCatalogDialogProps> = ({
         variant: 'error'
       });
     } finally {
-      setInstalling(null);
+      if (mountedRef.current) setInstalling(null);
     }
   };
 

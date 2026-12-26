@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertCircle, ChevronDown, ImagePlus, Trash2 } from 'lucide-react';
 import type { GameDriverSummary, InstanceInfo } from '../../../types/daemon';
 import { isPortInUse } from '../../../api/daemonApi';
+import { portRangesOverlap } from '../../../utils/ports';
 import { iconSizeFor, resizeToServerIcon } from '../../../utils/serverIcon';
 import { defaultMinRamMb, maxAllocatableRamMb, recommendedRamMb } from '../../../utils/ram';
 import { MotdPreview } from '../../common/MotdPreview';
@@ -17,6 +18,7 @@ import { hasMotd } from '../wizardPlan';
 
 interface CustomizeStepProps extends StepProps {
   game: GameDriverSummary | undefined;
+  games: GameDriverSummary[];
   instances: InstanceInfo[];
   systemRamMb: number | undefined;
   defaultMemoryMb?: number | null;
@@ -29,6 +31,7 @@ export const CustomizeStep: React.FC<CustomizeStepProps> = ({
   update,
   disabled,
   game,
+  games,
   instances,
   systemRamMb,
   defaultMemoryMb
@@ -37,11 +40,16 @@ export const CustomizeStep: React.FC<CustomizeStepProps> = ({
   const iconInputRef = useRef<HTMLInputElement>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [iconError, setIconError] = useState<string | null>(null);
-  const [portInUse, setPortInUse] = useState(false);
+  const [portStatus, setPortStatus] = useState<{ port: number; inUse: boolean }>({ port: -1, inUse: false });
 
   const isImport = draft.origin === 'import';
   const showMotd = hasMotd(game);
-  const takenByInstance = instances.some((instance) => instance.port === draft.port);
+  const takenByInstance = instances.some((instance) => {
+    const instanceStride = games.find((candidate) => candidate.id === instance.gameId)?.portStride;
+    return portRangesOverlap(draft.port, game?.portStride, instance.port, instanceStride);
+  });
+  const portInUse =
+    !isImport && draft.port >= 1 && draft.port <= 65535 && portStatus.port === draft.port && portStatus.inUse;
   const ramLimit = maxAllocatableRamMb(systemRamMb);
   // The app-wide default (Settings > Servers) wins, then the game's declared one, then a size from system memory.
   const defaultRamMb = Math.min(
@@ -52,13 +60,14 @@ export const CustomizeStep: React.FC<CustomizeStepProps> = ({
   useEffect(() => {
     if (isImport || draft.port < 1 || draft.port > 65535) return;
     let ignore = false;
+    const checkedPort = draft.port;
     const timer = window.setTimeout(() => {
-      isPortInUse(draft.port)
+      isPortInUse(checkedPort)
         .then((inUse) => {
-          if (!ignore) setPortInUse(inUse);
+          if (!ignore) setPortStatus({ port: checkedPort, inUse });
         })
         .catch(() => {
-          if (!ignore) setPortInUse(false);
+          if (!ignore) setPortStatus({ port: checkedPort, inUse: false });
         });
     }, PORT_DEBOUNCE_MS);
     return () => {

@@ -21,12 +21,18 @@ interface ReviewStepProps {
 }
 
 /** Short description of how a provisioned game is installed (e.g. "SteamCMD (unstable)"). */
-const provisionLabel = (game: GameDriverSummary | undefined, draft: WizardDraft): string | null => {
+const provisionLabel = (
+  game: GameDriverSummary | undefined,
+  draft: WizardDraft,
+  t: ReturnType<typeof useTranslation>['t']
+): string | null => {
   const provision = game?.provision;
   if (!provision || provision.type === 'none') return null;
-  if (provision.type === 'download') return 'Download';
+  if (provision.type === 'download') return t('wizard.provision_download');
   const branch = provision.branchField ? draft.setupValues[provision.branchField] : undefined;
-  return branch ? `SteamCMD (${String(branch)})` : 'SteamCMD';
+  return branch
+    ? t('wizard.provision_steamcmd_branch', { branch: String(branch) })
+    : t('wizard.provision_steamcmd');
 };
 
 const PHASES: ProvisionPhase[] = ['resolve', 'download', 'install', 'configure'];
@@ -46,7 +52,7 @@ export const ReviewStep: React.FC<ReviewStepProps> = ({ draft, game, isBusy, job
       ? usesFile
         ? install.file?.name ?? t('create_server.engine_custom_jar')
         : `${variant.name} ${install.version}`
-      : provisionLabel(game, draft) ?? t('create_server.engine_native');
+      : provisionLabel(game, draft, t) ?? t('create_server.engine_native');
 
   const rows: Array<[string, string]> = [
     [t('create_server.summary_game'), game?.name ?? draft.gameId],
