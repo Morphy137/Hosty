@@ -77,6 +77,7 @@ export default function App() {
     inventoryError,
     clearInventory,
     logs,
+    logStartIndex,
     provisionLogs,
     provisionJob,
     instanceStatuses,
@@ -86,6 +87,7 @@ export default function App() {
     clearError,
     resetProvisionLogs,
     resetInstanceView,
+    mergeConsoleBuffer,
     setConsoleLimit,
     clearConsole
   } = useDaemonSocket();
@@ -140,24 +142,44 @@ export default function App() {
     listedStatusRef.current = Object.fromEntries(instances.instances.map((instance) => [instance.id, instance.status]));
   }, [instances.instances]);
   const lastViewedRef = useRef<string | null>(null);
+  const wasDisconnectedRef = useRef(false);
   useEffect(() => {
+    if (connectionState === 'closed') {
+      wasDisconnectedRef.current = true;
+      return;
+    }
     if (!viewedInstanceId || connectionState !== 'open') return;
     let ignore = false;
-    // Same server (first load or a reconnect): the socket just sent its live data, so keep it.
-    const keepLive = lastViewedRef.current === null || lastViewedRef.current === viewedInstanceId;
+    const isFirstView = lastViewedRef.current === null;
+    const isSwitch = !isFirstView && lastViewedRef.current !== viewedInstanceId;
+    const isReconnect = wasDisconnectedRef.current;
+    wasDisconnectedRef.current = false;
     lastViewedRef.current = viewedInstanceId;
+
+    const currentStatus =
+      instanceStatusesRef.current[viewedInstanceId] ?? listedStatusRef.current[viewedInstanceId] ?? 'OFFLINE';
+
+    // Immediately clear stale view on switch or reconnect so previous server data never flashes under the new header.
+    if (isSwitch || isReconnect) {
+      resetInstanceView([], currentStatus, false);
+    }
+
     void fetchConsoleBuffer(viewedInstanceId)
       .catch(() => [] as string[])
       .then((lines) => {
         if (ignore) return;
         const status =
           instanceStatusesRef.current[viewedInstanceId] ?? listedStatusRef.current[viewedInstanceId] ?? 'OFFLINE';
-        resetInstanceView(lines, status, keepLive);
+        if (isSwitch || isReconnect) {
+          mergeConsoleBuffer(lines, status);
+        } else {
+          resetInstanceView(lines, status, true);
+        }
       });
     return () => {
       ignore = true;
     };
-  }, [viewedInstanceId, connectionState, resetInstanceView]);
+  }, [viewedInstanceId, connectionState, resetInstanceView, mergeConsoleBuffer]);
   const hasNoServers = !instances.isLoading && instances.instances.length === 0;
 
   // Servers exist but none is active (fresh registry): pick the first so the panel is never empty.
@@ -192,7 +214,8 @@ export default function App() {
   const modConfigs = useModConfigs(
     connectionState,
     handleError,
-    `${instances.activeId}:${instances.activeInstance?.bridgeInstalled ?? false}:${instances.activeInstance?.loader ?? ''}`
+    `${instances.activeId}:${instances.activeInstance?.bridgeInstalled ?? false}:${instances.activeInstance?.loader ?? ''}`,
+    instances.activeId
   );
 
   const activeError = lastError || localError;
@@ -232,7 +255,23 @@ export default function App() {
     [sendAction]
   );
 
+  const inventoryRefreshTimerRef = useRef<number | null>(null);
+  const inspectingPlayerRef = useRef<PlayerState | null>(null);
+  useEffect(() => {
+    inspectingPlayerRef.current = inspectingPlayer;
+  }, [inspectingPlayer]);
+  useEffect(
+    () => () => {
+      if (inventoryRefreshTimerRef.current !== null) window.clearTimeout(inventoryRefreshTimerRef.current);
+    },
+    []
+  );
+
   const handleCloseInventory = useCallback(() => {
+    if (inventoryRefreshTimerRef.current !== null) {
+      window.clearTimeout(inventoryRefreshTimerRef.current);
+      inventoryRefreshTimerRef.current = null;
+    }
     setInspectingPlayer(null);
     clearInventory();
   }, [clearInventory]);
@@ -248,9 +287,14 @@ export default function App() {
   const inventoryClearAction = activeGame?.playerView?.inventoryClearAction;
   const handleClearInspectedInventory = useCallback(() => {
     if (inspectingPlayer && inventoryClearAction) {
-      handleRunPlayerAction(inventoryClearAction, inspectingPlayer.username);
-      setTimeout(() => {
-        sendAction('INVENTORY_VIEW', { username: inspectingPlayer.username });
+      const targetUsername = inspectingPlayer.username;
+      handleRunPlayerAction(inventoryClearAction, targetUsername);
+      if (inventoryRefreshTimerRef.current !== null) window.clearTimeout(inventoryRefreshTimerRef.current);
+      inventoryRefreshTimerRef.current = window.setTimeout(() => {
+        inventoryRefreshTimerRef.current = null;
+        if (inspectingPlayerRef.current?.username === targetUsername) {
+          sendAction('INVENTORY_VIEW', { username: targetUsername });
+        }
       }, 200);
     }
   }, [handleRunPlayerAction, inspectingPlayer, inventoryClearAction, sendAction]);
@@ -325,6 +369,7 @@ export default function App() {
         );
         await waitForProvisionJob(started.jobId);
         await instances.refresh();
+        await instances.selectInstance(params.instanceId);
       } catch (err) {
         if (toErrorPayload(err).code !== 'INSTALL_CANCELLED') handleError(err);
         throw err;
@@ -355,6 +400,7 @@ export default function App() {
         );
         if (result.jobId) await waitForProvisionJob(result.jobId);
         await instances.refresh();
+        await instances.selectInstance(params.instanceId);
       } catch (err) {
         if (toErrorPayload(err).code !== 'INSTALL_CANCELLED') handleError(err);
         throw err;
@@ -402,9 +448,12 @@ export default function App() {
   };
 
   const handleWizardFinish = (instanceId: string, start: boolean) => {
-    void instances.selectInstance(instanceId).then(() => {
-      if (start) sendAction('START');
-    });
+    void instances
+      .selectInstance(instanceId)
+      .then(() => {
+        if (start) sendAction('START');
+      })
+      .catch(() => undefined);
   };
 
   return (
@@ -493,6 +542,7 @@ export default function App() {
                     metrics={metrics}
                     players={players}
                     logs={logs}
+                    logStartIndex={logStartIndex}
                     instance={instances.activeInstance}
                     status={status}
                     onSendCommand={handleSendCommand}

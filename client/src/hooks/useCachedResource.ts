@@ -29,6 +29,15 @@ interface Snapshot<T> {
 export function useCachedResource<T>(key: string | null, fetcher: () => Promise<T>): CachedResource<T> {
   const [snapshot, setSnapshot] = useState<Snapshot<T>>({ key: null, value: undefined, error: null, fetching: false });
   const latest = useRef({ key, fetcher });
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     latest.current = { key, fetcher };
@@ -36,6 +45,7 @@ export function useCachedResource<T>(key: string | null, fetcher: () => Promise<
 
   const refresh = useCallback(async () => {
     const { key: requestedKey, fetcher: fetchValue } = latest.current;
+    const requestId = ++requestIdRef.current;
     if (!requestedKey) return;
     setSnapshot((current) =>
       current.key === requestedKey
@@ -44,12 +54,15 @@ export function useCachedResource<T>(key: string | null, fetcher: () => Promise<
     );
     try {
       const value = await fetchValue();
+      if (requestId !== requestIdRef.current) return;
       cache.set(requestedKey, value);
-      setSnapshot((current) =>
-        current.key === requestedKey ? { key: requestedKey, value, error: null, fetching: false } : current
-      );
+      if (!mountedRef.current) return;
+      setSnapshot({ key: requestedKey, value, error: null, fetching: false });
     } catch (error) {
-      setSnapshot((current) => (current.key === requestedKey ? { ...current, error, fetching: false } : current));
+      if (requestId !== requestIdRef.current || !mountedRef.current) return;
+      setSnapshot((current) =>
+        current.key === requestedKey ? { ...current, error, fetching: false } : { key: requestedKey, value: undefined, error, fetching: false }
+      );
     }
   }, []);
 
@@ -64,11 +77,22 @@ export function useCachedResource<T>(key: string | null, fetcher: () => Promise<
 
   return {
     data,
-    isLoading: data === undefined && error === null,
-    isRefreshing: own && snapshot.fetching && data !== undefined,
+    isLoading: key !== null && data === undefined && error === null,
+    isRefreshing: key !== null && own && snapshot.fetching && data !== undefined,
     error,
     refresh
   };
+}
+
+/** Evicts cached entries for a deleted instance (e.g. `backups:<id>`, `player-lists:<id>`). */
+export function evictInstanceResourceCache(instanceId: string): void {
+  const suffix = `:${instanceId}`;
+  const segment = `:${instanceId}:`;
+  for (const key of cache.keys()) {
+    if (key.endsWith(suffix) || key.includes(segment)) {
+      cache.delete(key);
+    }
+  }
 }
 
 /** Test helper: forgets every cached value. */

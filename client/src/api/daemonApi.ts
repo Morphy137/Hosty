@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { getDaemonHttpUrl, getDaemonToken, withDaemonToken } from '../config/daemon';
 import type {
   NetworkInfo,
@@ -516,25 +517,18 @@ export async function saveModConfigText(filePath: string, content: string): Prom
 /** Versions the game's installer offers for a variant (empty when they cannot be listed). */
 /** Builds of a variant for one game version, newest first (empty when the game has none to choose). */
 export async function fetchInstallerBuilds(gameId: string, variant: string, version: string): Promise<string[]> {
-  try {
-    const data = await request<string[]>(
-      `/api/games/${encodeURIComponent(gameId)}/installer/builds/${encodeURIComponent(variant)}/${encodeURIComponent(version)}`
-    );
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
+  const data = await request<string[]>(
+    `/api/games/${encodeURIComponent(gameId)}/installer/builds/${encodeURIComponent(variant)}/${encodeURIComponent(version)}`
+  );
+  return Array.isArray(data) ? data : [];
 }
 
+/** Versions the game's installer offers for a variant. Propagates network/daemon failures. */
 export async function fetchInstallerVersions(gameId: string, variant: string): Promise<string[]> {
-  try {
-    const data = await request<string[]>(
-      `/api/games/${encodeURIComponent(gameId)}/installer/versions/${encodeURIComponent(variant)}`
-    );
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
+  const data = await request<string[]>(
+    `/api/games/${encodeURIComponent(gameId)}/installer/versions/${encodeURIComponent(variant)}`
+  );
+  return Array.isArray(data) ? data : [];
 }
 
 export interface InstallStarted {
@@ -624,10 +618,14 @@ export async function waitForProvisionJob(
     onUpdate?.(job);
     if (job.status === 'done') return job;
     if (job.status === 'cancelled') {
-      throw new DaemonApiError('INSTALL_CANCELLED', 'Installation cancelled.', 409);
+      throw new DaemonApiError('INSTALL_CANCELLED', i18n.t('errors.install_cancelled'), 409);
     }
     if (job.status === 'failed') {
-      throw new DaemonApiError(job.error?.code ?? UNKNOWN_ERROR_CODE, job.error?.message ?? 'Installation failed', 500);
+      throw new DaemonApiError(
+        job.error?.code ?? UNKNOWN_ERROR_CODE,
+        job.error?.message ?? i18n.t('errors.install_failed'),
+        500
+      );
     }
     await new Promise((resolve) => setTimeout(resolve, JOB_POLL_INTERVAL_MS));
   }

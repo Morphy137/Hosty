@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchInstances,
   selectInstance as apiSelectInstance,
@@ -9,6 +9,7 @@ import {
   restartInstance as apiRestartInstance
 } from '../api/daemonApi';
 import type { InstanceInfo, InstanceSettings, SocketConnectionState } from '../types/daemon';
+import { evictInstanceResourceCache } from './useCachedResource';
 
 export interface InstancesState {
   instances: InstanceInfo[];
@@ -31,46 +32,52 @@ export function useInstances(
   const [instances, setInstances] = useState<InstanceInfo[]>([]);
   const [activeId, setActiveId] = useState<string>('default');
   const [isLoading, setIsLoading] = useState(false);
+  const refreshRequestIdRef = useRef(0);
+  const selectRequestIdRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    const requestId = ++refreshRequestIdRef.current;
     setIsLoading(true);
     try {
       const res = await fetchInstances();
+      if (requestId !== refreshRequestIdRef.current) return;
       setInstances(res.instances);
       setActiveId(res.activeId);
     } catch (err) {
-      onError(err);
+      if (requestId === refreshRequestIdRef.current) onError(err);
     } finally {
-      setIsLoading(false);
+      if (requestId === refreshRequestIdRef.current) setIsLoading(false);
     }
   }, [onError]);
 
   useEffect(() => {
     if (connectionState !== 'open') return;
-    let ignore = false;
+    const requestId = ++refreshRequestIdRef.current;
     fetchInstances()
       .then((res) => {
-        if (!ignore) {
-          setInstances(res.instances);
-          setActiveId(res.activeId);
-        }
+        if (requestId !== refreshRequestIdRef.current) return;
+        setInstances(res.instances);
+        setActiveId(res.activeId);
       })
       .catch((err) => {
-        if (!ignore) onError(err);
+        if (requestId === refreshRequestIdRef.current) onError(err);
       });
     return () => {
-      ignore = true;
+      if (requestId === refreshRequestIdRef.current) refreshRequestIdRef.current += 1;
     };
   }, [connectionState, onError]);
 
   const selectInstance = useCallback(
     async (id: string) => {
+      const selectId = ++selectRequestIdRef.current;
+      refreshRequestIdRef.current += 1;
       try {
         await apiSelectInstance(id);
+        if (selectId !== selectRequestIdRef.current) return;
         setActiveId(id);
         await refresh();
       } catch (err) {
-        onError(err);
+        if (selectId === selectRequestIdRef.current) onError(err);
         throw err;
       }
     },
@@ -136,6 +143,7 @@ export function useInstances(
     async (id: string): Promise<void> => {
       try {
         await apiDeleteInstance(id);
+        evictInstanceResourceCache(id);
         await refresh();
       } catch (err) {
         onError(err);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchConfigEntries, fetchConfigFiles, saveConfigEntries } from '../api/daemonApi';
 import type { ConfigEntry, ConfigFileInfo, ConfigValue, SocketConnectionState } from '../types/daemon';
 import { updateEntryValue } from '../utils/configEntries';
@@ -16,78 +16,132 @@ export interface ConfigFilesState {
   isMissing: boolean;
 }
 
+const EMPTY_FILES: ConfigFileInfo[] = [];
+const EMPTY_ENTRIES: ConfigEntry[] = [];
+
 /** Loads the config files a game declares and edits the selected one; reloads when the server changes. */
 export function useConfigFiles(
   connectionState: SocketConnectionState,
   activeInstanceId: string,
   onError: (error: unknown) => void
 ): ConfigFilesState {
-  const [files, setFiles] = useState<ConfigFileInfo[]>([]);
-  const [selectedPath, setSelectedPath] = useState('');
-  const [entries, setEntries] = useState<ConfigEntry[]>([]);
-  const [filter, setFilter] = useState('');
-  const [isMissing, setIsMissing] = useState(false);
+  const [filesState, setFilesState] = useState<{ instanceId: string; files: ConfigFileInfo[]; selectedPath: string }>({
+    instanceId: activeInstanceId,
+    files: EMPTY_FILES,
+    selectedPath: ''
+  });
+  const [entriesState, setEntriesState] = useState<{
+    instanceId: string;
+    path: string;
+    entries: ConfigEntry[];
+    isMissing: boolean;
+  }>({
+    instanceId: activeInstanceId,
+    path: '',
+    entries: EMPTY_ENTRIES,
+    isMissing: false
+  });
+  const [filterState, setFilterState] = useState<{ instanceId: string; value: string }>({
+    instanceId: activeInstanceId,
+    value: ''
+  });
+  const filesRequestIdRef = useRef(0);
+  const entriesRequestIdRef = useRef(0);
+  const activeInstanceIdRef = useRef(activeInstanceId);
+  const onErrorRef = useRef(onError);
 
   useEffect(() => {
-    if (connectionState !== 'open' || !activeInstanceId) return;
-    let ignore = false;
-    fetchConfigFiles()
-      .then((list) => {
-        if (ignore) return;
-        setFiles(list);
-        setSelectedPath((current) => (list.some((file) => file.path === current) ? current : (list[0]?.path ?? '')));
-      })
-      .catch((error: unknown) => {
-        if (!ignore) onError(error);
-      });
-    return () => {
-      ignore = true;
-    };
-  }, [connectionState, activeInstanceId, onError]);
+    activeInstanceIdRef.current = activeInstanceId;
+  }, [activeInstanceId]);
 
   useEffect(() => {
-    const selected = files.find((file) => file.path === selectedPath);
-    if (!selected || connectionState !== 'open') return;
+    onErrorRef.current = onError;
+  }, [onError]);
 
-    let ignore = false;
-    if (selected.exists === false) {
-      // Declared but not created yet: show an empty editor with a hint instead of an error.
-      Promise.resolve().then(() => {
-        if (ignore) return;
-        setEntries([]);
-        setIsMissing(true);
-      });
-      return () => {
-        ignore = true;
-      };
-    }
+  const files = filesState.instanceId === activeInstanceId ? filesState.files : EMPTY_FILES;
+  const selectedPath = filesState.instanceId === activeInstanceId ? filesState.selectedPath : '';
+  const selected = files.find((file) => file.path === selectedPath);
+  const entriesMatch = entriesState.instanceId === activeInstanceId && entriesState.path === selectedPath && selected !== undefined;
+  const entries = entriesMatch ? entriesState.entries : EMPTY_ENTRIES;
+  const isMissing = selected?.exists === false || (entriesMatch ? entriesState.isMissing : false);
+  const filter = filterState.instanceId === activeInstanceId ? filterState.value : '';
 
-    fetchConfigEntries(selected.path)
-      .then((loaded) => {
-        if (ignore) return;
-        setEntries(loaded);
-        setIsMissing(false);
-      })
-      .catch((error: unknown) => {
-        if (!ignore) onError(error);
-      });
-    return () => {
-      ignore = true;
-    };
-  }, [connectionState, files, selectedPath, onError]);
-
-  const updateEntry = useCallback((key: string, value: ConfigValue) => {
-    setEntries((previous) => updateEntryValue(previous, key, value));
+  const selectFile = useCallback((path: string) => {
+    setFilesState((current) => ({ ...current, instanceId: activeInstanceIdRef.current, selectedPath: path }));
   }, []);
 
+  const setFilter = useCallback((value: string) => {
+    setFilterState({ instanceId: activeInstanceIdRef.current, value });
+  }, []);
+
+  useEffect(() => {
+    const requestId = ++filesRequestIdRef.current;
+    entriesRequestIdRef.current += 1;
+    const requestedInstance = activeInstanceId;
+
+    if (connectionState !== 'open' || !activeInstanceId) return;
+    fetchConfigFiles()
+      .then((list) => {
+        if (requestId !== filesRequestIdRef.current || activeInstanceIdRef.current !== requestedInstance) return;
+        setFilesState((current) => {
+          const prevSelected = current.instanceId === requestedInstance ? current.selectedPath : '';
+          const nextSelected = list.length === 0 ? '' : list.some((file) => file.path === prevSelected) ? prevSelected : list[0].path;
+          return { instanceId: requestedInstance, files: list, selectedPath: nextSelected };
+        });
+      })
+      .catch((error: unknown) => {
+        if (requestId === filesRequestIdRef.current && activeInstanceIdRef.current === requestedInstance) {
+          onErrorRef.current(error);
+        }
+      });
+    return () => {
+      if (requestId === filesRequestIdRef.current) filesRequestIdRef.current += 1;
+    };
+  }, [connectionState, activeInstanceId]);
+
+  useEffect(() => {
+    const file = files.find((item) => item.path === selectedPath);
+    const requestId = ++entriesRequestIdRef.current;
+    const requestedInstance = activeInstanceId;
+    if (!file || file.exists === false || connectionState !== 'open') return;
+
+    fetchConfigEntries(file.path)
+      .then((loaded) => {
+        if (requestId !== entriesRequestIdRef.current || activeInstanceIdRef.current !== requestedInstance) return;
+        setEntriesState({ instanceId: requestedInstance, path: file.path, entries: loaded, isMissing: false });
+      })
+      .catch((error: unknown) => {
+        if (requestId === entriesRequestIdRef.current && activeInstanceIdRef.current === requestedInstance) {
+          onErrorRef.current(error);
+        }
+      });
+    return () => {
+      if (requestId === entriesRequestIdRef.current) entriesRequestIdRef.current += 1;
+    };
+  }, [connectionState, activeInstanceId, files, selectedPath]);
+
+  const updateEntry = useCallback(
+    (key: string, value: ConfigValue) => {
+      setEntriesState((previous) => ({
+        ...previous,
+        instanceId: activeInstanceIdRef.current,
+        path: selectedPath,
+        entries: updateEntryValue(previous.entries, key, value)
+      }));
+    },
+    [selectedPath]
+  );
+
   const save = useCallback(async () => {
-    if (!selectedPath) return;
+    const requestedInstance = activeInstanceIdRef.current;
+    if (!selectedPath || !requestedInstance) return;
     try {
       await saveConfigEntries(selectedPath, entries);
     } catch (error) {
-      onError(error);
+      if (activeInstanceIdRef.current === requestedInstance) onErrorRef.current(error);
+      throw error;
     }
-  }, [entries, onError, selectedPath]);
+  }, [entries, selectedPath]);
 
-  return { files, selectedPath, selectFile: setSelectedPath, entries, filter, setFilter, updateEntry, save, isMissing };
+  return { files, selectedPath, selectFile, entries, filter, setFilter, updateEntry, save, isMissing };
 }
