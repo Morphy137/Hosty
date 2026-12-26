@@ -2,21 +2,28 @@
   "apiVersion": 1,
   "id": "project-zomboid",
   "name": "Project Zomboid",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "author": {
+    "name": "Hosty",
+    "url": "https://github.com/Morphy137/Hosty"
+  },
   "badge": "PZ",
   "category": "survival",
   "status": "beta",
   "description": {
-    "en": "Project Zomboid Dedicated Server (SteamCMD AppID 380870)",
-    "es": "Servidor dedicado de Project Zomboid (SteamCMD AppID 380870)"
+    "en": "Project Zomboid Dedicated Server (SteamCMD AppID 380870, UDP 16261-16262).",
+    "es": "Servidor dedicado de Project Zomboid (SteamCMD AppID 380870, UDP 16261-16262)."
   },
   "defaults": {
     "port": 16261,
-    "maxPlayers": 32
+    "maxPlayers": 32,
+    "memoryMb": 8192,
+    "portStride": 2
   },
   "provision": {
     "type": "steamcmd",
-    "appId": 380870
+    "appId": 380870,
+    "branchField": "pzBranch"
   },
   "launch": {
     "runtime": "native",
@@ -25,12 +32,17 @@
       "default": "start-server.sh"
     },
     "args": [
+      "-cachedir={{instanceDir}}/Zomboid",
       "-servername",
       "servertest",
+      "-adminpassword",
+      "{{adminPassword}}",
       "-memory",
       "{{maxRamMb}}m",
       "-port",
-      "{{port}}"
+      "{{port}}",
+      "-udpport",
+      "{{nextPort}}"
     ]
   },
   "detect": [
@@ -38,7 +50,8 @@
     "StartServer64.bat",
     "start-server.sh",
     "ProjectZomboid64.json",
-    "servertest.ini"
+    "servertest.ini",
+    "Zomboid/Server/servertest.ini"
   ],
   "logs": {
     "ready": [
@@ -47,14 +60,12 @@
       "Steam game server initialized"
     ],
     "join": [
-      "user\\s+\"?(?<username>[^\"\\s]+)\"?\\s+is connected",
-      "Player\\s+\"?(?<username>[^\"\\s]+)\"?\\s+connected",
+      "user\\s+\"?(?<username>[^\"\\s]+)\"?\\s+(?:is )?(?:fully )?connected",
       "\\*\\*\\*\\s+Player\\s+(?<username>[^\\s]+)\\s+connected"
     ],
     "leave": [
-      "user\\s+\"?(?<username>[^\"\\s]+)\"?\\s+disconnected",
-      "Player\\s+\"?(?<username>[^\"\\s]+)\"?\\s+disconnected",
-      "\\*\\*\\*\\s+Player\\s+(?<username>[^\\s]+)\\s+disconnected"
+      "disconnected player\\s+\"?(?<username>[^\"\\s]+)\"?",
+      "user\\s+\"?(?<username>[^\"\\s]+)\"?\\s+disconnected"
     ],
     "dimension": "knox_county"
   },
@@ -66,7 +77,7 @@
   },
   "configFiles": [
     {
-      "path": "servertest.ini",
+      "path": "Zomboid/Server/servertest.ini",
       "format": "ini"
     }
   ],
@@ -83,8 +94,8 @@
         {
           "value": "stable",
           "label": {
-            "en": "Public release (Build 41+)",
-            "es": "Versión pública (Build 41+)"
+            "en": "Public release (Build 42+)",
+            "es": "Versión pública (Build 42+)"
           }
         },
         {
@@ -93,26 +104,53 @@
             "en": "Unstable / Beta branch",
             "es": "Rama inestable / Beta"
           }
+        },
+        {
+          "value": "legacy41",
+          "label": {
+            "en": "Legacy Build 41",
+            "es": "Build 41 heredado"
+          }
         }
       ]
+    },
+    {
+      "id": "adminPassword",
+      "type": "secret",
+      "required": true,
+      "label": {
+        "en": "Administrator password",
+        "es": "Contraseña de administrador"
+      },
+      "description": {
+        "en": "Used to create the admin account on the first start. The server waits for it otherwise.",
+        "es": "Se usa para crear la cuenta de administrador en el primer arranque. Sin ella el servidor se queda esperando."
+      }
     }
   ],
   "capabilities": {
     "players": true,
-    "mods": true,
+    "mods": false,
     "configEditor": true,
     "bridge": false
   },
   "modFormat": "Steam Workshop / Lua",
   "logo": "logo.webp",
   "configSync": {
-    "file": "servertest.ini",
+    "file": "Zomboid/Server/servertest.ini",
     "format": "ini",
     "map": {
       "port": "DefaultPort",
       "maxPlayers": "MaxPlayers",
       "motd": "PublicDescription"
     }
+  },
+  "backup": {
+    "paths": [
+      "Zomboid/Saves",
+      "Zomboid/Server",
+      "Zomboid/db"
+    ]
   },
   "quickCommands": [
     {

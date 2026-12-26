@@ -532,6 +532,48 @@ describe('declared layout, actions and defaults', () => {
     expect(summary.creationSettings?.map((setting) => setting.key)).toEqual(['gamemode', 'difficulty']);
   });
 
+  it('configures the bundled Hytale 1.1.0 pack with official server settings', () => {
+    const registry = createSeededRegistry();
+    const manifest = registry.getManifest('hytale')!;
+    const driver = registry.getDriver('hytale');
+    const summary = driver.summary;
+
+    expect(manifest.version).toBe('1.1.0');
+    expect(summary.status).toBe('beta');
+    expect(summary.defaultPort).toBe(5520);
+    expect(summary.configSync).toEqual({
+      file: 'config.json',
+      format: 'json',
+      map: { motd: 'MOTD', maxPlayers: 'MaxPlayers' }
+    });
+    expect(summary.jvmFlagPresets?.find((preset) => preset.id === 'aot-cache')?.flags).toEqual([
+      '-XX:AOTCache=HytaleServer.aot'
+    ]);
+
+    const plan = driver.buildLaunchPlan({ workingDir: os.tmpdir(), port: 5520, minRamMb: 2048, maxRamMb: 4096 });
+    expect(plan.args).toEqual(
+      expect.arrayContaining(['--assets', 'Assets.zip', '--bind', '0.0.0.0:5520', '--backup', '--backup-dir', 'backups'])
+    );
+    expect(driver.parseLogLine('Hytale Server Booted')).toEqual({ isReady: true });
+    expect(driver.parseLogLine('Player joined: Kestrel [123]')?.playerJoin?.username).toBe('Kestrel');
+    expect(driver.parseLogLine('Player disconnected: Kestrel (timeout)')?.playerLeave).toBe('Kestrel');
+  });
+
+  it('configures the bundled Project Zomboid 1.1.0 pack with legacy41 branch, logs and backup paths', () => {
+    const registry = createSeededRegistry();
+    const manifest = registry.getManifest('project-zomboid')!;
+    const driver = registry.getDriver('project-zomboid');
+    const branchField = driver.summary.setupSchema.find((field) => field.id === 'pzBranch');
+
+    expect(manifest.version).toBe('1.1.0');
+    expect(driver.summary.status).toBe('beta');
+    expect(driver.summary.launchDefaults?.memoryMb).toBe(8192);
+    expect(branchField?.options?.map((option) => option.value)).toEqual(['stable', 'unstable', 'legacy41']);
+    expect(manifest.backup?.paths).toEqual(['Zomboid/Saves', 'Zomboid/Server', 'Zomboid/db']);
+    expect(driver.parseLogLine('user "Alice" is fully connected')?.playerJoin?.username).toBe('Alice');
+    expect(driver.parseLogLine('disconnected player "Alice"')?.playerLeave).toBe('Alice');
+  });
+
   it('picks the default game from the `default` flag, not from a literal', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hosty-default-'));
     for (const [id, isDefault] of [['alpha', false], ['omega', true]] as const) {

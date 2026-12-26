@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -9,6 +9,7 @@ import { installFromCatalog, listCatalog } from '../src/core/catalog/CatalogServ
 import { GameDriverRegistry } from '../src/core/drivers/GameDriverRegistry';
 
 const BUILD_SCRIPT = path.resolve(__dirname, '../../catalog/scripts/build-catalog.mjs');
+const VERIFY_SCRIPT = path.resolve(__dirname, '../../catalog/scripts/verify-catalog.mjs');
 const BASE_URL = 'https://catalog.test';
 
 const tempDir = (prefix: string): string => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -170,5 +171,145 @@ describe('signed pack catalog', () => {
       site.overrides.delete('index.json');
       site.overrides.delete('index.json.sig');
     }
+  });
+});
+
+describe('catalog build and verify scripts', () => {
+  const writePubKey = (key: crypto.KeyObject): string => {
+    const file = path.join(tempDir('catalog-pub-'), 'public.pem');
+    fs.writeFileSync(file, publicPem(key));
+    return file;
+  };
+
+  it('excludes dotfiles from both index.json and copied pack output', () => {
+    const { publicKey, privateKey } = keyPair();
+    const built = publish(
+      {
+        'demo-game': {
+          files: {
+            'hosty-game.json': JSON.stringify(manifest('1.0.0')),
+            '.env': 'SECRET=1',
+            'nested/.secret': 'hidden'
+          }
+        }
+      },
+      privateKey
+    );
+
+    const index = JSON.parse(fs.readFileSync(path.join(built.outDir, 'index.json'), 'utf-8'));
+    expect(index.packs[0].files.map((file: { path: string }) => file.path)).toEqual(['hosty-game.json']);
+    expect(fs.existsSync(path.join(built.outDir, 'packs', 'demo-game', '.env'))).toBe(false);
+    expect(fs.existsSync(path.join(built.outDir, 'packs', 'demo-game', 'nested', '.secret'))).toBe(false);
+
+    const verify = spawnSync(process.execPath, [VERIFY_SCRIPT, '--dir', built.outDir, '--pubkey', writePubKey(publicKey)], {
+      encoding: 'utf-8'
+    });
+    expect(verify.status).toBe(0);
+    expect(verify.stdout).toContain('OK');
+  });
+
+  it('rejects invalid manifests and path-traversal ids during build', () => {
+    const { privateKey } = keyPair();
+    const keyFile = writeKey(privateKey);
+
+    const badManifestDir = tempDir('catalog-bad-manifest-');
+    fs.mkdirSync(path.join(badManifestDir, 'bad-game'), { recursive: true });
+    fs.writeFileSync(path.join(badManifestDir, 'bad-game', 'hosty-game.json'), JSON.stringify({ apiVersion: 2, id: 'bad-game' }));
+    const badResult = spawnSync(
+      process.execPath,
+      [BUILD_SCRIPT, '--packs', badManifestDir, '--out', path.join(tempDir('catalog-out-'), 'site'), '--key', keyFile],
+      { encoding: 'utf-8' }
+    );
+    expect(badResult.status).not.toBe(0);
+    expect(badResult.stderr).toMatch(/invalid manifest/);
+
+    const traversalDir = tempDir('catalog-traversal-');
+    fs.mkdirSync(path.join(traversalDir, 'demo-game'), { recursive: true });
+    fs.writeFileSync(
+      path.join(traversalDir, 'demo-game', 'hosty-game.json'),
+      JSON.stringify(manifest('1.0.0', { id: '../../evil' }))
+    );
+    const traversalResult = spawnSync(
+      process.execPath,
+      [BUILD_SCRIPT, '--packs', traversalDir, '--out', path.join(tempDir('catalog-out-'), 'site'), '--key', keyFile],
+      { encoding: 'utf-8' }
+    );
+    expect(traversalResult.status).not.toBe(0);
+    expect(traversalResult.stderr).toMatch(/id must be|must match folder name/);
+  });
+
+  it('rejects symlinks inside pack directories during build', () => {
+    const { privateKey } = keyPair();
+    const keyFile = writeKey(privateKey);
+    const packsDir = tempDir('catalog-symlink-');
+    const packDir = path.join(packsDir, 'demo-game');
+    fs.mkdirSync(packDir, { recursive: true });
+    fs.writeFileSync(path.join(packDir, 'hosty-game.json'), JSON.stringify(manifest('1.0.0')));
+    const outsideFile = path.join(tempDir('catalog-outside-'), 'secret.txt');
+    fs.writeFileSync(outsideFile, 'secret');
+
+    try {
+      fs.symlinkSync(outsideFile, path.join(packDir, 'link.txt'), 'file');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
+
+    const result = spawnSync(
+      process.execPath,
+      [BUILD_SCRIPT, '--packs', packsDir, '--out', path.join(tempDir('catalog-out-'), 'site'), '--key', keyFile],
+      { encoding: 'utf-8' }
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Symlinks are not allowed/);
+  });
+
+  it('verify-catalog fails on tampered file, tampered index, and extra unsigned file', () => {
+    const { publicKey, privateKey } = keyPair();
+    const pubFile = writePubKey(publicKey);
+
+    const valid = publish(
+      {
+        'demo-game': {
+          files: {
+            'hosty-game.json': JSON.stringify(manifest('1.0.0')),
+            'notes.txt': 'ok'
+          }
+        }
+      },
+      privateKey
+    );
+    expect(spawnSync(process.execPath, [VERIFY_SCRIPT, '--dir', valid.outDir, '--pubkey', pubFile]).status).toBe(0);
+
+    // Extra unsigned file (including dotfile).
+    const extraDir = path.join(valid.outDir, 'packs', 'demo-game', '.env');
+    fs.writeFileSync(extraDir, 'injected=1');
+    const extraResult = spawnSync(process.execPath, [VERIFY_SCRIPT, '--dir', valid.outDir, '--pubkey', pubFile], {
+      encoding: 'utf-8'
+    });
+    expect(extraResult.status).not.toBe(0);
+    expect(extraResult.stderr).toMatch(/unexpected unsigned file/);
+    fs.rmSync(extraDir);
+
+    // Tampered pack file.
+    const notesPath = path.join(valid.outDir, 'packs', 'demo-game', 'notes.txt');
+    const originalNotes = fs.readFileSync(notesPath);
+    fs.writeFileSync(notesPath, 'tampered');
+    const fileResult = spawnSync(process.execPath, [VERIFY_SCRIPT, '--dir', valid.outDir, '--pubkey', pubFile], {
+      encoding: 'utf-8'
+    });
+    expect(fileResult.status).not.toBe(0);
+    expect(fileResult.stderr).toMatch(/size mismatch|sha256 mismatch/);
+    fs.writeFileSync(notesPath, originalNotes);
+
+    // Tampered index.json.
+    const indexPath = path.join(valid.outDir, 'index.json');
+    const originalIndex = fs.readFileSync(indexPath);
+    fs.writeFileSync(indexPath, originalIndex.toString('utf-8').replace('Demo Game', 'Evil Game'));
+    const indexResult = spawnSync(process.execPath, [VERIFY_SCRIPT, '--dir', valid.outDir, '--pubkey', pubFile], {
+      encoding: 'utf-8'
+    });
+    expect(indexResult.status).not.toBe(0);
+    expect(indexResult.stderr).toMatch(/signature verification failed/);
   });
 });
