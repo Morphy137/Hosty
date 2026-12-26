@@ -363,10 +363,12 @@ const isPlatformValue = (value: unknown): boolean =>
   typeof value === 'string' ||
   (isObject(value) && Object.values(value).every((entry) => typeof entry === 'string'));
 
-const isSafeRelativePath = (value: unknown): boolean =>
+export const isSafeRelativePath = (value: unknown): boolean =>
   typeof value === 'string' &&
   value.length > 0 &&
+  !value.includes('\0') &&
   !value.startsWith('/') &&
+  !value.startsWith('\\') &&
   !/^[a-zA-Z]:/.test(value) &&
   !value.split(/[\\/]/).includes('..');
 
