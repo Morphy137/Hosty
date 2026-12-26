@@ -30,10 +30,14 @@ export interface DaemonSocketState {
   lastError: DaemonErrorPayload | null;
   /** How many console lines are kept (Settings > Terminal > Buffer). */
   consoleLimit: number;
+  /** Monotonic offset of `logs[0]`, so capped buffers preserve stable line keys. */
+  logStartIndex: number;
 }
 
 export type DaemonSocketEvent =
   | { kind: 'message'; message: DaemonMessage }
+  | { kind: 'appendConsoleBatch'; lines: string[] }
+  | { kind: 'mergeConsoleBuffer'; lines: string[]; status?: ServerStatus }
   | { kind: 'clearError' }
   | { kind: 'clearInventory' }
   | { kind: 'resetProvisionLogs'; lines: string[] }
@@ -53,7 +57,8 @@ export const INITIAL_DAEMON_SOCKET_STATE: DaemonSocketState = {
   provisionJob: null,
   instanceStatuses: {},
   lastError: null,
-  consoleLimit: MAX_CONSOLE_LINES
+  consoleLimit: MAX_CONSOLE_LINES,
+  logStartIndex: 0
 };
 
 const KNOWN_MESSAGE_TYPES: ReadonlySet<DaemonMessageType> = new Set([
@@ -69,10 +74,22 @@ const KNOWN_MESSAGE_TYPES: ReadonlySet<DaemonMessageType> = new Set([
   'INVENTORY_ERROR'
 ]);
 
+/** Appends a batch of lines and drops the oldest entries so the buffer never exceeds `cap`. */
+export function appendCappedBatch(
+  buffer: string[],
+  lines: string[],
+  cap: number
+): { logs: string[]; dropped: number } {
+  if (lines.length === 0) return { logs: buffer, dropped: 0 };
+  const combined = [...buffer, ...lines];
+  if (combined.length <= cap) return { logs: combined, dropped: 0 };
+  const dropped = combined.length - cap;
+  return { logs: combined.slice(dropped), dropped };
+}
+
 /** Appends a line and drops the oldest entries so the buffer never exceeds `cap`. */
 export function appendCapped(buffer: string[], line: string, cap: number): string[] {
-  const next = [...buffer, line];
-  return next.length > cap ? next.slice(next.length - cap) : next;
+  return appendCappedBatch(buffer, [line], cap).logs;
 }
 
 function isServerStatus(value: unknown): value is ServerStatus {
@@ -101,8 +118,10 @@ function applyMessage(state: DaemonSocketState, message: DaemonMessage): DaemonS
       return { ...state, metrics: message.payload };
     case 'PLAYERS':
       return { ...state, players: Array.isArray(message.payload) ? message.payload : [] };
-    case 'CONSOLE':
-      return { ...state, logs: appendCapped(state.logs, message.payload, state.consoleLimit) };
+    case 'CONSOLE': {
+      const { logs, dropped } = appendCappedBatch(state.logs, [message.payload], state.consoleLimit);
+      return { ...state, logs, logStartIndex: state.logStartIndex + dropped };
+    }
     case 'PROVISION_LOG':
       return {
         ...state,
@@ -127,14 +146,31 @@ export function daemonSocketReducer(state: DaemonSocketState, event: DaemonSocke
   switch (event.kind) {
     case 'message':
       return applyMessage(state, event.message);
+    case 'appendConsoleBatch': {
+      if (event.lines.length === 0) return state;
+      const { logs, dropped } = appendCappedBatch(state.logs, event.lines, state.consoleLimit);
+      return { ...state, logs, logStartIndex: state.logStartIndex + dropped };
+    }
+    case 'mergeConsoleBuffer': {
+      const combined = [...event.lines, ...state.logs];
+      const nextLogs = combined.length > state.consoleLimit ? combined.slice(combined.length - state.consoleLimit) : combined;
+      return {
+        ...state,
+        logs: nextLogs,
+        status: event.status ?? state.status,
+        logStartIndex: state.logStartIndex + state.logs.length + event.lines.length
+      };
+    }
     case 'clearError':
       return { ...state, lastError: null };
     case 'clearInventory':
       return { ...state, inventory: null, inventoryError: null };
-    case 'resetInstanceView':
+    case 'resetInstanceView': {
+      const nextLogs = event.lines.slice(-state.consoleLimit);
       return {
         ...state,
-        logs: event.lines.slice(-state.consoleLimit),
+        logs: nextLogs,
+        logStartIndex: state.logStartIndex + state.logs.length,
         status: event.status,
         // On the first view the socket already delivered this server's live data; only a switch clears it.
         metrics: event.keepLive ? state.metrics : INITIAL_DAEMON_SOCKET_STATE.metrics,
@@ -143,13 +179,16 @@ export function daemonSocketReducer(state: DaemonSocketState, event: DaemonSocke
         inventoryError: null,
         lastError: null
       };
+    }
     case 'resetProvisionLogs':
       return { ...state, provisionLogs: event.lines.slice(-MAX_PROVISION_LOG_LINES), provisionJob: null };
     case 'setConsoleLimit': {
       const limit = Math.max(1, Math.floor(event.limit));
-      return { ...state, consoleLimit: limit, logs: state.logs.length > limit ? state.logs.slice(-limit) : state.logs };
+      if (state.logs.length <= limit) return { ...state, consoleLimit: limit };
+      const dropped = state.logs.length - limit;
+      return { ...state, consoleLimit: limit, logs: state.logs.slice(dropped), logStartIndex: state.logStartIndex + dropped };
     }
     case 'clearConsole':
-      return { ...state, logs: [] };
+      return { ...state, logs: [], logStartIndex: state.logStartIndex + state.logs.length };
   }
 }

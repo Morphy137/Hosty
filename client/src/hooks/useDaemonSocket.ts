@@ -18,6 +18,8 @@ export interface DaemonSocket extends DaemonSocketState {
   resetProvisionLogs: (lines: string[]) => void;
   /** `keepLive`: keep metrics and players already received (first view after connecting). */
   resetInstanceView: (lines: string[], status: ServerStatus, keepLive?: boolean) => void;
+  /** Prepends fetched history behind any live lines that arrived while fetching. */
+  mergeConsoleBuffer: (lines: string[], status?: ServerStatus) => void;
   setConsoleLimit: (limit: number) => void;
   /** Empties the console view (the daemon keeps its own buffer). */
   clearConsole: () => void;
@@ -28,6 +30,24 @@ export function useDaemonSocket(url: string = getDaemonWsUrl()): DaemonSocket {
   const [state, dispatch] = useReducer(daemonSocketReducer, INITIAL_DAEMON_SOCKET_STATE);
   const [connectionState, setConnectionState] = useState<SocketConnectionState>('connecting');
   const socketRef = useRef<WebSocket | null>(null);
+  const pendingConsoleRef = useRef<string[]>([]);
+  const rafRef = useRef<number | null>(null);
+
+  const flushConsole = useCallback(() => {
+    rafRef.current = null;
+    if (pendingConsoleRef.current.length === 0) return;
+    const batch = pendingConsoleRef.current;
+    pendingConsoleRef.current = [];
+    dispatch({ kind: 'appendConsoleBatch', lines: batch });
+  }, []);
+
+  const cancelPendingConsole = useCallback(() => {
+    pendingConsoleRef.current = [];
+    if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -57,12 +77,23 @@ export function useDaemonSocket(url: string = getDaemonWsUrl()): DaemonSocket {
 
       socket.onmessage = (event: MessageEvent<string>) => {
         const message = parseDaemonMessage(event.data);
-        if (message) dispatch({ kind: 'message', message });
+        if (!message) return;
+        if (message.type === 'CONSOLE') {
+          pendingConsoleRef.current.push(message.payload);
+          if (typeof requestAnimationFrame === 'function') {
+            if (rafRef.current === null) rafRef.current = requestAnimationFrame(flushConsole);
+          } else {
+            flushConsole();
+          }
+          return;
+        }
+        dispatch({ kind: 'message', message });
       };
 
       socket.onclose = () => {
         if (socketRef.current === socket) socketRef.current = null;
         if (disposed) return;
+        cancelPendingConsole();
         setConnectionState('closed');
         scheduleReconnect();
       };
@@ -73,10 +104,11 @@ export function useDaemonSocket(url: string = getDaemonWsUrl()): DaemonSocket {
     return () => {
       disposed = true;
       clearTimeout(reconnectTimer);
+      cancelPendingConsole();
       currentSocket?.close();
       socketRef.current = null;
     };
-  }, [url]);
+  }, [url, flushConsole, cancelPendingConsole]);
 
   const sendAction = useCallback((action: DaemonAction, data?: unknown) => {
     const socket = socketRef.current;
@@ -93,12 +125,26 @@ export function useDaemonSocket(url: string = getDaemonWsUrl()): DaemonSocket {
   );
 
   const resetInstanceView = useCallback(
-    (lines: string[], status: ServerStatus, keepLive?: boolean) => dispatch({ kind: 'resetInstanceView', lines, status, keepLive }),
-    []
+    (lines: string[], status: ServerStatus, keepLive?: boolean) => {
+      cancelPendingConsole();
+      dispatch({ kind: 'resetInstanceView', lines, status, keepLive });
+    },
+    [cancelPendingConsole]
+  );
+
+  const mergeConsoleBuffer = useCallback(
+    (lines: string[], status?: ServerStatus) => {
+      flushConsole();
+      dispatch({ kind: 'mergeConsoleBuffer', lines, status });
+    },
+    [flushConsole]
   );
 
   const setConsoleLimit = useCallback((limit: number) => dispatch({ kind: 'setConsoleLimit', limit }), []);
-  const clearConsole = useCallback(() => dispatch({ kind: 'clearConsole' }), []);
+  const clearConsole = useCallback(() => {
+    cancelPendingConsole();
+    dispatch({ kind: 'clearConsole' });
+  }, [cancelPendingConsole]);
 
   return {
     ...state,
@@ -108,6 +154,7 @@ export function useDaemonSocket(url: string = getDaemonWsUrl()): DaemonSocket {
     clearInventory,
     resetProvisionLogs,
     resetInstanceView,
+    mergeConsoleBuffer,
     setConsoleLimit,
     clearConsole
   };
